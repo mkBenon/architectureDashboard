@@ -1,0 +1,313 @@
+export type StageKey = "standards" | "business" | "hla" | "quality";
+export const DEFAULT_OPCO = "Zambia";
+export type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
+export type ActionStatus = "pending" | "applied" | "rejected";
+export type UploadIndexingStatus = "stored" | "indexing" | "indexed" | "not-indexed" | "failed";
+export type StandardsDocumentCategory = "templates" | "patterns";
+export type SectionVisualKind = "image" | "mermaid" | "plantuml";
+export type SectionVisualPlacement = "before-section" | "after-paragraph" | "after-section";
+export type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering" | "rendered" | "failed";
+export type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
+
+export type ReferenceAccessLevel = "public" | "member" | "internal";
+
+export type ReferenceMaterial = {
+  accessLevel: ReferenceAccessLevel;
+  documentType?: string;
+  id: string;
+  lastVerifiedAt?: string;
+  owner: string;
+  sectionTags: string[];
+  source: string;
+  stage: StageKey | "all";
+  title: string;
+  type: string;
+  url: string;
+};
+
+export type StandardsDocument = {
+  category: StandardsDocumentCategory;
+  createdAt: string;
+  description?: string;
+  fileName: string;
+  id: string;
+  mimeType: string;
+  projectId: string;
+  size: number;
+  title: string;
+  updatedAt: string;
+  uploadId: string;
+};
+
+export type SectionReference = {
+  createdAt?: string;
+  documentId: string;
+  id: string;
+  referenceId: string;
+  sectionId: string;
+};
+
+export type TraceabilityLink = {
+  fromLabel: string;
+  fromType: string;
+  id: string;
+  projectId?: string;
+  status: "complete" | "missing" | "blocked";
+  toLabel: string;
+  toType: string;
+};
+
+export type SectionVersion = {
+  actorRole: string;
+  body: string[];
+  createdAt: string;
+  documentId: string;
+  eventType: "edit" | "ai_apply" | "approval" | "ado_post" | "status";
+  id: string;
+  sectionId: string;
+  status: SectionStatus;
+  summary: string;
+};
+
+export type SectionVisual = {
+  adoAttachmentPath?: string;
+  adoAttachmentUrl?: string;
+  adoSyncStatus?: SectionVisualAdoSyncStatus;
+  altText: string;
+  createdAt?: string;
+  documentId: string;
+  id: string;
+  kind: SectionVisualKind;
+  localPath?: string;
+  paragraphIndex?: number;
+  placement: SectionVisualPlacement;
+  projectId: string;
+  renderMimeType?: string;
+  renderStatus: SectionVisualRenderStatus;
+  sectionId: string;
+  sourceText?: string;
+  title: string;
+  updatedAt?: string;
+  uploadId?: string;
+};
+
+export type SectionVisualDraft = {
+  altText?: string;
+  kind: SectionVisualKind;
+  paragraphIndex?: number;
+  placement?: SectionVisualPlacement;
+  sourceText?: string;
+  title?: string;
+  uploadId?: string;
+};
+
+export type BddDraft = {
+  feature?: string;
+  given: string;
+  requirementId?: string;
+  rule?: string;
+  scenarioId?: string;
+  scenarioTitle: string;
+  tags?: string[];
+  testCaseId?: string;
+  then: string;
+  when: string;
+};
+
+export type SectionSeed = {
+  id: string;
+  title: string;
+  status: SectionStatus;
+  body: string[];
+  badges: string[];
+  visuals?: SectionVisual[];
+};
+
+export type DocumentSeed = {
+  id: string;
+  stageKey: StageKey;
+  title: string;
+  type: string;
+  owner: string;
+  approver: string;
+  gate: string;
+  summary: string;
+  sections: SectionSeed[];
+  traceability: string[];
+  approvals: string[];
+  comments: string[];
+  qualityChecks: Array<{ label: string; state: "pass" | "warn" | "open" }>;
+};
+
+export type ProposedActionPayload = {
+  assistantMessage?: string;
+  citations?: string[];
+  commentInteraction?: {
+    generatedActionId?: string;
+    status: "waiting_for_human" | "triaged";
+    triagedAt?: string;
+    triagedByRole?: string;
+  };
+  documentDraft?: string[];
+  documentId?: string;
+  documentReady?: boolean;
+  documentReadyBlockers?: string[];
+  sectionId?: string;
+  sectionTitle?: string;
+  body?: string[];
+  paragraph?: string;
+  previewMode?: "replace" | "append" | "rewrite" | "create" | "update";
+  sourceReferences?: ReferenceMaterial[];
+  status?: SectionStatus;
+  comment?: string;
+  targetDocumentId?: string;
+  targetSectionId?: string;
+  targetScenarioId?: string;
+  targetTestCaseId?: string;
+  derivedWorkItemPlan?: DerivedWorkItemPlan;
+  documentIntake?: DocumentIntakeEvent;
+  eventContext?: EventContext;
+  projectIntake?: ProjectIntakeEvent;
+  webhookSource?: WebhookSourceMetadata;
+  visualDrafts?: SectionVisualDraft[];
+  bddDrafts?: BddDraft[];
+};
+
+export type PendingProposalContext = {
+  bddDrafts?: BddDraft[];
+  previewMode?: "replace" | "append" | "rewrite" | "create" | "update";
+  text?: string;
+  title?: string;
+  type?: string;
+  visualDrafts?: SectionVisualDraft[];
+};
+
+export type ProposedAction = {
+  appliedAt?: string;
+  createdAt?: string;
+  id: string;
+  type:
+    | "replace_section_body"
+    | "append_section_paragraph"
+    | "add_section_visuals"
+    | "upsert_bdd_test_cases"
+    | "propose_ado_work_item_plan"
+    | "triage_webhook_comment"
+    | "set_section_status"
+    | "add_comment";
+  title: string;
+  rationale: string;
+  payload: ProposedActionPayload;
+  projectId?: string;
+  sessionId?: string;
+  status: ActionStatus;
+};
+
+export type WebhookDecision =
+  | "ignored"
+  | "proposal_created"
+  | "auto_executed"
+  | "auto_executed_and_proposal_created";
+
+export type WebhookEventStatus = "received" | "ignored" | "processed" | "duplicate" | "failed";
+
+export type WebhookSourceMetadata = {
+  autoExecuted?: string[];
+  comment?: string;
+  eventId: string;
+  eventType: string;
+  reason?: string;
+  source: "ado";
+  workItemId?: string;
+  workItemState?: string;
+  workItemTitle?: string;
+  workItemType?: string;
+  workItemUrl?: string;
+};
+
+export type EventContext =
+  | "project_intake"
+  | "document_intake"
+  | "backlog_derivation"
+  | "architecture_governance"
+  | "qa_governance"
+  | "external_item_update";
+
+export type ProjectIntakeEvent = {
+  adoOrgUrl?: string;
+  adoProjectId?: string;
+  adoProjectName: string;
+  adoProjectRestUrl?: string;
+  adoProjectWebUrl?: string;
+  createdAt: string;
+  createdBy?: string;
+  eventId: string;
+};
+
+export type DocumentIntakeEvent = {
+  documentType: "BRS" | "FRS" | "HLA" | "QA" | "API Contracts" | "Evidence" | "Unknown";
+  extractionStatus: "pending" | "not-required";
+  sourceLocation?: string;
+  sourceName: string;
+  uploadId?: string;
+};
+
+export type DerivedWorkItemPlanItem = {
+  description?: string;
+  existingAdoId?: string;
+  parentTemporaryId?: string;
+  publishStatus: "new" | "existing";
+  tags: string[];
+  temporaryId: string;
+  title: string;
+  type: "Epic" | "Feature" | "User Story" | "Test Case" | "Bug" | string;
+};
+
+export type DerivedWorkItemPlan = {
+  createdAt: string;
+  hierarchy: string;
+  publishStatus: "proposed" | "approved" | "published";
+  source: "workbench";
+  skippedExisting: DerivedWorkItemPlanItem[];
+  workItems: DerivedWorkItemPlanItem[];
+};
+
+export type WebhookEvent = {
+  actionsCreated: number;
+  autoExecuted: number;
+  createdAt: string;
+  decision?: WebhookDecision;
+  dedupeKey: string;
+  eventId: string;
+  eventType: string;
+  id: string;
+  normalized: Record<string, unknown>;
+  processedAt?: string;
+  projectId: string;
+  reason?: string;
+  source: "ado";
+  status: WebhookEventStatus;
+  workItemId?: string;
+};
+
+export type WorkflowExecution = {
+  action: string;
+  details?: Record<string, unknown>;
+  status: "executed" | "skipped" | "proposed";
+  targetId?: string;
+  targetType?: string;
+};
+
+export type ChatContext = {
+  activeStage: StageKey;
+  attachedUploadIds?: string[];
+  currentDocumentId?: string;
+  currentRole?: string;
+  opco: typeof DEFAULT_OPCO;
+  pendingProposal?: PendingProposalContext;
+  selectedSectionId?: string;
+  projectId?: string;
+  role?: string;
+  adoProjectReference?: string;
+  summary?: Record<string, unknown>;
+};

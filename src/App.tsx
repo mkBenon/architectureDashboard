@@ -1,0 +1,5970 @@
+import { 
+  type CSSProperties,
+  type ChangeEvent,
+  type ClipboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  AlertTriangle,
+  BadgeCheck,
+  BookOpen,
+  Boxes,
+  BriefcaseBusiness,
+  Bug,
+  CheckCircle2,
+  ClipboardCheck,
+  ClipboardList,
+  Columns3,
+  Database,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  FileText,
+  FlaskConical,
+  GitBranch,
+  Image as ImageIcon,
+  Layers3,
+  Library,
+  Link2,
+  MessageSquareText,
+  Moon,
+  Network,
+  Paperclip,
+  PenLine,
+  PlugZap,
+  RefreshCcw,
+  Route,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import ApiContractWorkbench from "./ApiContractWorkbench";
+import QaWorkbench from "./QaWorkbench";
+
+type StageKey = "standards" | "business" | "hla" | "quality";
+type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
+type QualityState = "pass" | "warn" | "open";
+type ThemeMode = "light" | "dark";
+type SectionVisualKind = "image" | "mermaid" | "plantuml";
+type SectionVisualPlacement = "before-section" | "after-paragraph" | "after-section";
+type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering" | "rendered" | "failed";
+type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
+
+type AssistantSource = "model" | "fallback";
+
+type ChatMessage = {
+  id: number | string;
+  role: "assistant" | "user";
+  text: string;
+  attachments?: string[];
+  source?: AssistantSource;
+};
+
+type UploadedDocument = {
+  id: string;
+  indexingStatus?: string;
+  name: string;
+  size: string;
+  type: string;
+  uploadId?: string;
+};
+
+type StandardsDocumentCategory = "templates" | "patterns";
+
+type StandardsDocument = {
+  category: StandardsDocumentCategory;
+  createdAt: string;
+  description?: string;
+  fileName: string;
+  id: string;
+  mimeType: string;
+  projectId: string;
+  size: number;
+  title: string;
+  updatedAt: string;
+  uploadId: string;
+};
+
+type ProposedAction = {
+  appliedAt?: string;
+  createdAt?: string;
+  id: string;
+  payload: {
+    assistantMessage?: string;
+    body?: string[];
+    citations?: string[];
+    comment?: string;
+    commentInteraction?: {
+      generatedActionId?: string;
+      status: "waiting_for_human" | "triaged";
+      triagedAt?: string;
+      triagedByRole?: string;
+    };
+    documentDraft?: string[];
+    documentId?: string;
+    documentReady?: boolean;
+    documentReadyBlockers?: string[];
+    derivedWorkItemPlan?: {
+      createdAt: string;
+      hierarchy: string;
+      publishStatus: "proposed" | "approved" | "published";
+      skippedExisting: Array<{ title: string; type: string }>;
+      source: "workbench";
+      workItems: Array<{ title: string; type: string }>;
+    };
+    documentIntake?: {
+      documentType: string;
+      extractionStatus: string;
+      sourceName: string;
+      uploadId?: string;
+    };
+    eventContext?:
+      | "project_intake"
+      | "document_intake"
+      | "backlog_derivation"
+      | "architecture_governance"
+      | "qa_governance"
+      | "external_item_update";
+    paragraph?: string;
+    bddDrafts?: BddDraft[];
+    previewMode?: "replace" | "append" | "rewrite" | "create" | "update";
+    sectionId?: string;
+    sourceReferences?: ReferenceMaterial[];
+    status?: SectionStatus;
+    targetDocumentId?: string;
+    targetSectionId?: string;
+    targetScenarioId?: string;
+    targetTestCaseId?: string;
+    webhookSource?: {
+      autoExecuted?: string[];
+      comment?: string;
+      eventId: string;
+      eventType: string;
+      reason?: string;
+      source: "ado";
+      workItemId?: string;
+      workItemState?: string;
+      workItemTitle?: string;
+      workItemType?: string;
+      workItemUrl?: string;
+    };
+    visualDrafts?: SectionVisualDraft[];
+  };
+  projectId?: string;
+  rationale: string;
+  sessionId?: string;
+  status: "pending" | "applied" | "rejected";
+  title: string;
+  type: string;
+};
+
+type BddDraft = {
+  feature?: string;
+  given: string;
+  requirementId?: string;
+  rule?: string;
+  scenarioId?: string;
+  scenarioTitle: string;
+  tags?: string[];
+  testCaseId?: string;
+  then: string;
+  when: string;
+};
+
+type SectionVisualDraft = {
+  altText?: string;
+  kind: SectionVisualKind;
+  paragraphIndex?: number;
+  placement?: SectionVisualPlacement;
+  sourceText?: string;
+  title?: string;
+  uploadId?: string;
+};
+
+type SectionVisual = {
+  adoAttachmentPath?: string;
+  adoAttachmentUrl?: string;
+  adoSyncStatus?: SectionVisualAdoSyncStatus;
+  altText: string;
+  createdAt?: string;
+  documentId: string;
+  id: string;
+  kind: SectionVisualKind;
+  localPath?: string;
+  paragraphIndex?: number;
+  placement: SectionVisualPlacement;
+  projectId: string;
+  renderMimeType?: string;
+  renderStatus: SectionVisualRenderStatus;
+  sectionId: string;
+  sourceText?: string;
+  title: string;
+  updatedAt?: string;
+  uploadId?: string;
+};
+
+type ReferenceMaterial = {
+  accessLevel: "public" | "member" | "internal";
+  documentType?: string;
+  id: string;
+  lastVerifiedAt?: string;
+  owner: string;
+  sectionTags: string[];
+  source: string;
+  stage: StageKey | "all";
+  title: string;
+  type: string;
+  url: string;
+};
+
+type SectionReference = {
+  created_at?: string;
+  document_id?: string;
+  id: string;
+  reference_id?: string;
+  section_id?: string;
+  source?: string;
+  title?: string;
+  type?: string;
+  url?: string;
+};
+
+type SectionVersion = {
+  actorRole: string;
+  body: string[];
+  createdAt: string;
+  documentId: string;
+  eventType: "edit" | "ai_apply" | "approval" | "ado_post" | "status";
+  id: string;
+  sectionId: string;
+  status: SectionStatus;
+  summary: string;
+};
+
+type TraceabilityLink = {
+  fromLabel: string;
+  fromType: string;
+  id: string;
+  status: "complete" | "missing" | "blocked";
+  toLabel: string;
+  toType: string;
+};
+
+type TraceabilityMap = {
+  blockers: string[];
+  links: TraceabilityLink[];
+  nodes: Array<{ id: string; label: string; type: string }>;
+};
+
+type RailTab = "Gate" | "Traceability" | "References" | "ADO" | "Actions" | "Activity";
+type CommandAction = {
+  description: string;
+  id: string;
+  label: string;
+  run: () => void;
+};
+
+const railTabs: RailTab[] = ["Gate", "Traceability", "References", "ADO", "Actions", "Activity"];
+
+const uiPreferenceKeys = {
+  activeProjectId: "workbench.activeProjectId",
+  adoPanelCollapsed: "workbench.adoPanelCollapsed",
+  focusMode: "workbench.focusMode",
+  leftPanelCollapsed: "workbench.leftPanelCollapsed",
+  railActiveTab: "workbench.railActiveTab",
+  readinessCollapsed: "workbench.readinessCollapsed",
+  rightRailCollapsed: "workbench.rightRailCollapsed",
+} as const;
+
+type SectionSyncMetadata = {
+  adoPageId?: string;
+  adoPageRestUrl?: string;
+  adoPageWebUrl?: string;
+  adoWikiPagePath?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  etag?: string;
+  lastPushedAt?: string;
+  remoteUrl?: string;
+  syncStatus: "not posted" | "posted" | "post failed" | "remote updated";
+};
+
+type AdoRemoteRef = {
+  adoId?: string;
+  etag?: string;
+  kind:
+    | "project"
+    | "wiki"
+    | "wiki_page"
+    | "work_item"
+    | "test_plan"
+    | "test_suite"
+    | "test_case"
+    | "test_run"
+    | "bug"
+    | "wiki_attachment"
+    | "work_item_attachment";
+  lastSyncedAt?: string;
+  localId?: string;
+  localType?: string;
+  name?: string;
+  path?: string;
+  restUrl?: string;
+  status?: string;
+  webUrl?: string;
+};
+
+type AdoRemoteRefs = {
+  bugs?: AdoRemoteRef[];
+  project?: AdoRemoteRef;
+  sectionPublish?: AdoRemoteRef;
+  testCases?: AdoRemoteRef[];
+  testPlans?: AdoRemoteRef[];
+  testRuns?: AdoRemoteRef[];
+  testSuites?: AdoRemoteRef[];
+  visualAttachments?: AdoRemoteRef[];
+  wiki?: AdoRemoteRef;
+  wikiPages?: AdoRemoteRef[];
+  workItems?: AdoRemoteRef[];
+};
+
+type AdoProjectSearchResult = {
+  description?: string;
+  id?: string;
+  name: string;
+  restUrl?: string;
+  state?: string;
+  visibility?: string;
+  webUrl?: string;
+};
+
+type AdoSyncStatus =
+  | "unlinked"
+  | "linked existing"
+  | "create-ready"
+  | "creating"
+  | "sync conflict"
+  | "synced"
+  | "error";
+
+type AdoImportedSection = {
+  body: string[];
+  title: string;
+};
+
+type AdoImportedDraft = {
+  content?: string;
+  documentId: string;
+  pagePath: string;
+  remoteUrl?: string;
+  sections: AdoImportedSection[];
+};
+
+type AdoPreview = {
+  boardMapping?: {
+    epic: string;
+    features: string[];
+    userStories: string[];
+  };
+  processName: string;
+  projectName: string;
+  wikiName: string;
+  wikiPages: Array<{ path: string; title: string }>;
+};
+
+type AdoPublishResult = {
+  board?: {
+    created?: Array<{ id?: number; title: string; type: string; webUrl?: string }>;
+    mapping?: { workItems?: Array<{ title: string; type: string }> };
+  };
+  remoteRefs?: AdoRemoteRefs;
+  status?: string;
+  syncedAt?: string;
+  testPlans?: {
+    createdCases?: Array<{ id?: number; title: string; webUrl?: string }>;
+    plan?: { id?: number | string; name?: string; webUrl?: string };
+    suites?: Array<{ id?: number | string; name?: string; webUrl?: string }>;
+  };
+  wiki?: {
+    pushedPages?: Array<{ pagePath: string; remoteUrl?: string; status: string; title: string }>;
+  };
+};
+
+type LocalProject = {
+  ado_org_url?: string;
+  ado_project_id?: string;
+  ado_project_name?: string;
+  ado_project_reference?: string;
+  ado_project_rest_url?: string;
+  ado_project_web_url?: string;
+  created_at?: string;
+  current_role?: string;
+  id: string;
+  last_ado_sync_at?: string;
+  name: string;
+  sync_status?: string;
+  wiki_name?: string;
+  updated_at?: string;
+  wiki_web_url?: string;
+};
+
+type Section = {
+  id: string;
+  title: string;
+  status: SectionStatus;
+  body: string[];
+  badges: string[];
+  sync?: SectionSyncMetadata;
+  visuals?: SectionVisual[];
+};
+
+type QualityCheck = {
+  label: string;
+  state: QualityState;
+};
+
+type DocumentConfig = {
+  id: string;
+  title: string;
+  type: string;
+  stageKey?: StageKey;
+  owner: string;
+  approver: string;
+  gate: string;
+  summary: string;
+  icon: LucideIcon;
+  sections: Section[];
+  traceability: string[];
+  approvals: string[];
+  comments: string[];
+  qualityChecks: QualityCheck[];
+};
+
+type StageConfig = {
+  key: StageKey;
+  eyebrow: string;
+  title: string;
+  owner: string;
+  assistantRole: string;
+  gate: string;
+  icon: LucideIcon;
+  questions: string[];
+  focus: string[];
+};
+
+const stages: StageConfig[] = [
+  {
+    key: "standards",
+    eyebrow: "Stage 1",
+    title: "Standards Setup",
+    owner: "Admin",
+    assistantRole:
+      "Defines reusable patterns, templates, quality rules, gates, approval flows, and reference frameworks.",
+    gate: "Standards baseline",
+    icon: Settings2,
+    questions: [
+      "Which reference frameworks are mandatory for MTN Zambia?",
+      "What quality checks must block BRS, FRS, and HLA approval?",
+      "Which approval sequence should govern business, FA, and architecture sign-off?",
+    ],
+    focus: [
+      "Templates",
+      "Patterns",
+      "Governance gates",
+      "Quality rules",
+      "Reference frameworks",
+      "Architecture views",
+    ],
+  },
+  {
+    key: "business",
+    eyebrow: "Stage 2",
+    title: "Business Requirements",
+    owner: "Business Owner / FA",
+    assistantRole:
+      "Elicits BRS and FRS content, maps requirements to eTOM, references SID concepts, and prepares approval-ready requirements.",
+    gate: "BRS / FRS approval",
+    icon: BriefcaseBusiness,
+    questions: [
+      "Which eTOM process area does this requirement belong to?",
+      "Is this a new capability, enhancement, regulatory change, or operational improvement?",
+      "Which business rule, acceptance criterion, and risk should trace to this requirement?",
+    ],
+    focus: [
+      "BRS",
+      "FRS",
+      "Use cases",
+      "Acceptance criteria",
+      "API contracts",
+      "eTOM mapping",
+      "SID references",
+    ],
+  },
+  {
+    key: "hla",
+    eyebrow: "Stage 3",
+    title: "High-Level Architecture",
+    owner: "Architect",
+    assistantRole:
+      "Generates TOGAF-style as-is, transition, and target views across business, information, application, and integration architecture.",
+    gate: "Architecture approval",
+    icon: Layers3,
+    questions: [
+      "Should this requirement affect business, information, application, or technology architecture?",
+      "What is the current as-is constraint and the intended target state?",
+      "Which ADR, risk, dependency, or integration contract should this decision trace to?",
+    ],
+    focus: [
+      "Architecture context",
+      "As-is views",
+      "Transition views",
+      "Target views",
+      "ADRs",
+      "Risks and dependencies",
+    ],
+  },
+  {
+    key: "quality",
+    eyebrow: "Stage 4",
+    title: "Quality Engineering",
+    owner: "QA Lead",
+    assistantRole:
+      "Owns test strategy, requirement-to-test traceability, generated test cases, regression coverage, evidence, defects, and QA sign-off.",
+    gate: "QA strategy review",
+    icon: FlaskConical,
+    questions: [
+      "Which requirements still lack test coverage or evidence?",
+      "Which scenarios should be automated, regression-tested, or UAT-owned?",
+      "Which defects, missed scenarios, or escaped issues should feed back into requirements?",
+    ],
+    focus: [
+      "Quality strategy",
+      "Test cases",
+      "Coverage matrix",
+      "Regression suite",
+      "Test data",
+      "Defects and retest",
+      "ADO Test Plans",
+    ],
+  },
+];
+
+const documentsByStage: Record<StageKey, DocumentConfig[]> = {
+  standards: [
+    {
+      id: "standards-os",
+      title: "Architecture Operating System",
+      type: "Standards",
+      owner: "Admin",
+      approver: "Architecture Governance",
+      gate: "Standards baseline",
+      summary:
+        "Reusable standards, templates, gates, patterns, and reference frameworks that downstream stages must consume.",
+      icon: Library,
+      sections: [
+        {
+          id: "standards-library",
+          title: "Standards Library",
+          status: "Reviewed",
+          badges: ["TOGAF", "eTOM", "SID", "Open APIs"],
+          body: [
+            "TOGAF is the governing architecture method for viewpoints, decisions, and approval packs.",
+            "eTOM is the required process alignment catalogue for business and functional requirements.",
+            "SID is the information model reference for business entities, ownership, and canonical data contracts.",
+          ],
+        },
+        {
+          id: "templates",
+          title: "Document Templates",
+          status: "AI-generated",
+          badges: ["BRS", "FRS", "HLA"],
+          body: [
+            "The BRS, FRS, and HLA templates are versioned and published as controlled document structures.",
+            "Each template section stores owner, approval role, traceability expectations, and mandatory quality checks.",
+          ],
+        },
+        {
+          id: "patterns",
+          title: "Reusable Patterns",
+          status: "Draft",
+          badges: ["Login", "Payment", "Catalogue", "Notification"],
+          body: [
+            "Solution patterns define reusable guidance for common journeys and architecture decisions.",
+            "Pattern usage can be linked to requirements, architecture views, and ADRs for audit reuse.",
+          ],
+        },
+        {
+          id: "gates",
+          title: "Governance Gates",
+          status: "Reviewed",
+          badges: ["BRS gate", "FRS gate", "HLA gate"],
+          body: [
+            "Approval gates enforce minimum content quality before a human approver can sign off.",
+            "The default sequence is Business Lead, FA Lead, then Architecture Lead.",
+          ],
+        },
+        {
+          id: "rules",
+          title: "Quality Rules",
+          status: "AI-generated",
+          badges: ["Mandatory mapping", "Acceptance criteria", "Risks"],
+          body: [
+            "BRS approval requires objectives, scope, business requirements, eTOM mapping, and business risks.",
+            "FRS approval requires functional requirements, use cases, acceptance criteria, and traceability.",
+            "HLA approval requires as-is, transition, target, architecture views, ADRs, risks, and dependencies.",
+          ],
+        },
+        {
+          id: "views",
+          title: "Architecture Views",
+          status: "Reviewed",
+          badges: ["Business", "Information", "Application", "Integration"],
+          body: [
+            "Release one prioritizes Business Architecture, Information Architecture, Application Architecture, and Integration Architecture.",
+            "Security, Technology, Deployment, and Operations views are configured for later increment expansion.",
+          ],
+        },
+      ],
+      traceability: [
+        "Quality Rule -> Approval Gate",
+        "Template -> Document Section",
+        "Pattern -> ADR",
+        "Reference Framework -> Mapping Rule",
+      ],
+      approvals: [
+        "Admin: draft owner",
+        "Architecture Governance: baseline approval",
+        "Delivery Leads: consumer acknowledgement",
+      ],
+      comments: [
+        "Confirm whether Security Architecture should be mandatory in MVP or optional.",
+        "Add Zambia-specific API governance criteria before publishing.",
+      ],
+      qualityChecks: [
+        { label: "BRS, FRS, and HLA templates configured", state: "pass" },
+        { label: "Mandatory eTOM and SID rules attached", state: "pass" },
+        { label: "Pattern catalogue has owner and review cadence", state: "warn" },
+        { label: "Export targets mapped to downstream tools", state: "open" },
+      ],
+    },
+  ],
+  business: [
+    {
+      id: "brs",
+      title: "Business Requirements Specification",
+      type: "BRS",
+      owner: "Business Owner or FA",
+      approver: "Business Lead",
+      gate: "BRS approval",
+      summary:
+        "Business-owned requirements document with objectives, process alignment, business rules, risks, and success measures.",
+      icon: FileText,
+      sections: [
+        {
+          id: "exec-summary",
+          title: "Executive Summary",
+          status: "AI-generated",
+          badges: ["Business case", "Outcome"],
+          body: [
+            "The initiative improves digital customer self-service by aligning business journeys, information concepts, and approval controls before architecture elaboration.",
+          ],
+        },
+        {
+          id: "problem",
+          title: "Business Problem / Opportunity",
+          status: "Draft",
+          badges: ["Opportunity", "Operational improvement"],
+          body: [
+            "Customers currently rely on fragmented support and product information journeys, increasing handling time and reducing consistency across channels.",
+          ],
+        },
+        {
+          id: "objectives",
+          title: "Business Objectives",
+          status: "Reviewed",
+          badges: ["KPI", "Success measure"],
+          body: [
+            "Reduce assisted-channel dependency, improve fulfilment accuracy, and create auditable requirement-to-architecture traceability.",
+          ],
+        },
+        {
+          id: "scope",
+          title: "Scope and Out of Scope",
+          status: "AI-generated",
+          badges: ["Scope", "Boundary"],
+          body: [
+            "In scope: customer balance enquiry, bundle purchase, support-ticket initiation, and business process mapping.",
+            "Out of scope: full deployment automation and detailed low-level implementation design.",
+          ],
+        },
+        {
+          id: "stakeholders",
+          title: "Stakeholders",
+          status: "Draft",
+          badges: ["Business Lead", "FA Lead", "Architect"],
+          body: [
+            "Primary stakeholders include business owner, functional analyst, business lead, architecture lead, operations representative, and security reviewer.",
+          ],
+        },
+        {
+          id: "asis-process",
+          title: "Current Business Process / As-Is",
+          status: "Draft",
+          badges: ["Baseline", "eTOM"],
+          body: [
+            "Customer requests are fulfilled through a mix of digital channels, call centre activities, and Zambia-specific fulfilment processes.",
+          ],
+        },
+        {
+          id: "target-process",
+          title: "Target Business Process",
+          status: "AI-generated",
+          badges: ["Target", "Capability"],
+          body: [
+            "Target journeys provide assisted and unassisted channels with consistent product, order, balance, and trouble-ticket information.",
+          ],
+        },
+        {
+          id: "requirements",
+          title: "Business Requirements",
+          status: "Reviewed",
+          badges: ["REQ-001", "REQ-002", "REQ-003"],
+          body: [
+            "REQ-001: Customers must be able to check balance information through approved digital channels.",
+            "REQ-002: Customers must be able to buy an eligible bundle with clear order confirmation.",
+            "REQ-003: Customers must be able to log a support ticket and receive a reference number.",
+          ],
+        },
+        {
+          id: "etom",
+          title: "eTOM Process Mapping",
+          status: "AI-generated",
+          badges: ["Customer Interface", "Selling", "Problem Handling"],
+          body: [
+            "Balance enquiry maps to Customer Interface Management and Customer Information Management.",
+            "Bundle purchase maps to Selling and Order Handling.",
+            "Support ticket creation maps to Problem Handling and Customer QoS/SLA Management.",
+          ],
+        },
+        {
+          id: "business-rules",
+          title: "Business Rules",
+          status: "Draft",
+          badges: ["Eligibility", "Consent", "SLA"],
+          body: [
+            "Eligibility, consent, fraud, fulfilment, and SLA rules must be explicit and linked to functional requirements.",
+          ],
+        },
+        {
+          id: "risks",
+          title: "Risks and Dependencies",
+          status: "AI-generated",
+          badges: ["Dependency", "Risk"],
+          body: [
+            "Key risks include incomplete product eligibility rules, inconsistent customer identifiers, and unclear ownership of cross-channel failures.",
+          ],
+        },
+        {
+          id: "approval",
+          title: "Approval Section",
+          status: "Draft",
+          badges: ["Business Lead"],
+          body: [
+            "Business Lead approval is blocked until objectives, scope, requirements, eTOM mapping, and risks are reviewed.",
+          ],
+        },
+      ],
+      traceability: [
+        "REQ-001 -> eTOM Customer Information Management",
+        "REQ-002 -> eTOM Selling / Order Handling",
+        "REQ-003 -> eTOM Problem Handling",
+        "BRS scope -> HLA business view",
+      ],
+      approvals: [
+        "Business Owner / FA: author",
+        "Business Lead: approver",
+        "FA Lead: downstream reviewer",
+      ],
+      comments: [
+        "Confirm whether bundle purchase includes prepaid, postpaid, or both.",
+        "Business rules need explicit eligibility source system.",
+      ],
+      qualityChecks: [
+        { label: "Objectives and scope populated", state: "pass" },
+        { label: "Business requirements have unique identifiers", state: "pass" },
+        { label: "All requirements mapped to eTOM", state: "warn" },
+        { label: "Risks and dependencies reviewed", state: "open" },
+      ],
+    },
+    {
+      id: "frs",
+      title: "Functional Requirements Specification",
+      type: "FRS",
+      owner: "Functional Analyst",
+      approver: "FA Lead",
+      gate: "FRS approval",
+      summary:
+        "Functional analyst-owned elaboration of journeys, use cases, acceptance criteria, SID references, integrations, and traceability.",
+      icon: ClipboardList,
+      sections: [
+        {
+          id: "overview",
+          title: "Functional Overview",
+          status: "AI-generated",
+          badges: ["Functional scope", "Journey"],
+          body: [
+            "The solution supports customer balance enquiry, bundle purchase, and support-ticket initiation across approved channels.",
+          ],
+        },
+        {
+          id: "actors",
+          title: "Actors and Personas",
+          status: "Draft",
+          badges: ["Customer", "Agent", "Operations"],
+          body: [
+            "Primary actors include customer, assisted-channel agent, fulfilment service, support analyst, and operations reviewer.",
+          ],
+        },
+        {
+          id: "journeys",
+          title: "User Journeys",
+          status: "AI-generated",
+          badges: ["Balance", "Bundle", "Ticket"],
+          body: [
+            "Journey maps capture trigger, preconditions, main flow, alternate flows, exceptions, and measurable outcomes.",
+          ],
+        },
+        {
+          id: "use-cases",
+          title: "Use Cases",
+          status: "Reviewed",
+          badges: ["UC-001", "UC-002", "UC-003"],
+          body: [
+            "UC-001: View balance.",
+            "UC-002: Buy bundle.",
+            "UC-003: Log support ticket.",
+          ],
+        },
+        {
+          id: "functional-reqs",
+          title: "Functional Requirements",
+          status: "AI-generated",
+          badges: ["FR-001", "FR-002", "FR-003"],
+          body: [
+            "FR-001: The channel must retrieve and display customer balance details.",
+            "FR-002: The channel must submit a bundle order and return fulfilment status.",
+            "FR-003: The channel must create a trouble ticket and show the customer reference.",
+          ],
+        },
+        {
+          id: "nfrs",
+          title: "Non-Functional Requirement References",
+          status: "Draft",
+          badges: ["Availability", "Security", "Latency"],
+          body: [
+            "Non-functional references cover availability, response time, identity, data protection, auditability, and operational support.",
+          ],
+        },
+        {
+          id: "sid",
+          title: "Data / Information Requirements Using SID",
+          status: "AI-generated",
+          badges: ["Customer", "Product Offering", "Customer Order"],
+          body: [
+            "Customer aligns to SID Customer / Party.",
+            "Bundle aligns to Product Offering.",
+            "Purchase aligns to Customer Order.",
+            "Support ticket aligns to Trouble Ticket / Customer Problem.",
+          ],
+        },
+        {
+          id: "integration",
+          title: "Integration Requirements",
+          status: "Draft",
+          badges: ["TMF APIs", "MADAPI", "Apigee"],
+          body: [
+            "Integration requirements identify API providers, request contracts, event needs, error handling, and SLA expectations.",
+          ],
+        },
+        {
+          id: "acceptance",
+          title: "Acceptance Criteria",
+          status: "Reviewed",
+          badges: ["Given / When / Then"],
+          body: [
+            "Each functional requirement must have acceptance criteria that can generate backlog items and test cases.",
+          ],
+        },
+        {
+          id: "matrix",
+          title: "Traceability Matrix",
+          status: "AI-generated",
+          badges: ["BRS", "FRS", "HLA", "Tests"],
+          body: [
+            "The traceability matrix links BRS requirements, functional requirements, SID concepts, architecture views, backlog items, and test cases.",
+          ],
+        },
+        {
+          id: "frs-approval",
+          title: "Approval Section",
+          status: "Draft",
+          badges: ["FA Lead"],
+          body: [
+            "FA Lead approval is blocked until use cases, acceptance criteria, SID references, and traceability are reviewed.",
+          ],
+        },
+      ],
+      traceability: [
+        "FR-001 -> SID Customer / Account information",
+        "FR-002 -> SID Product Offering / Customer Order",
+        "FR-003 -> SID Trouble Ticket / Customer Problem",
+        "Acceptance criteria -> Test cases",
+      ],
+      approvals: [
+        "Functional Analyst: author",
+        "FA Lead: approver",
+        "Architecture Lead: downstream reviewer",
+      ],
+      comments: [
+        "Clarify whether balance includes airtime, data, credit, and loyalty balances.",
+        "Add error response expectations for failed bundle fulfilment.",
+      ],
+      qualityChecks: [
+        { label: "Use cases and functional requirements linked", state: "pass" },
+        { label: "Acceptance criteria captured", state: "pass" },
+        { label: "SID references approved by human reviewer", state: "warn" },
+        { label: "Integration contracts complete", state: "open" },
+      ],
+    },
+    {
+      id: "api-contracts",
+      title: "API Contract Testing Workbench",
+      type: "API Contracts",
+      owner: "Functional Analyst",
+      approver: "FA Lead / Business Lead",
+      gate: "FRS contract approval",
+      summary:
+        "FA-owned contract testing workspace for OpenAPI parity, preprod/prod curl execution, JSON fixtures, and risk evidence.",
+      icon: Network,
+      sections: [
+        {
+          id: "api-contract-library",
+          title: "API Contract Library",
+          status: "AI-generated",
+          badges: ["OpenAPI", "Curl", "Preprod", "Prod"],
+          body: [
+            "Each API contract stores preprod and prod OpenAPI definitions, environment curls, linked requirements, and acceptance criteria.",
+          ],
+        },
+        {
+          id: "api-test-data",
+          title: "JSON Test Data",
+          status: "AI-generated",
+          badges: ["200", "201", "400", "401"],
+          body: [
+            "Default JSON fixtures cover 200 success, 201 created, 400 validation/business error, and 401 unauthorized outcomes.",
+          ],
+        },
+        {
+          id: "api-risk-gate",
+          title: "Contract Risk Gate",
+          status: "Draft",
+          badges: ["Blocked", "Evidence", "Business risk"],
+          body: [
+            "Preprod/prod contract mismatches block FRS approval until business risk evidence is uploaded and accepted.",
+          ],
+        },
+      ],
+      traceability: [
+        "API contract -> Functional requirement",
+        "JSON fixture -> Acceptance criteria",
+        "Curl run -> Test case evidence",
+        "Contract mismatch -> Business risk acceptance",
+      ],
+      approvals: [
+        "Functional Analyst: contract and test data owner",
+        "FA Lead: test evidence approver",
+        "Business Lead: mismatch risk acceptance",
+      ],
+      comments: [
+        "Actual endpoint details are provided by the FA while writing the FRS.",
+        "Contract shape must match across preprod and prod; hostnames may differ.",
+      ],
+      qualityChecks: [
+        { label: "OpenAPI contracts captured for preprod and prod", state: "pass" },
+        { label: "Default 200, 201, 400, and 401 fixtures available", state: "pass" },
+        { label: "Curl runner executed for enabled test cases", state: "warn" },
+        { label: "Mismatch evidence uploaded where contracts differ", state: "open" },
+      ],
+    },
+  ],
+  quality: [
+    {
+      id: "qa-assurance",
+      title: "QA / Test Assurance Workbench",
+      type: "QA",
+      owner: "QA Lead / Functional Analyst",
+      approver: "QA Lead",
+      gate: "QA sign-off",
+      summary:
+        "Shift-left QA workspace for requirement coverage, test scenarios, test cases, data, execution evidence, defects, and UAT sign-off.",
+      icon: FlaskConical,
+      sections: [
+        {
+          id: "qa-strategy",
+          title: "Test Strategy and Scope",
+          status: "AI-generated",
+          badges: ["Shift-left", "Scope", "Risk based"],
+          body: [
+            "QA starts during FRS elaboration and validates every approved requirement through scenarios, test cases, test data, API evidence, and UAT evidence.",
+          ],
+        },
+        {
+          id: "quality-risks",
+          title: "Quality Risks",
+          status: "Draft",
+          badges: ["Risk", "Defect", "Mitigation"],
+          body: [
+            "Primary QA risks include incomplete acceptance criteria, missing API evidence, insufficient test data, unresolved high defects, and delayed UAT sign-off.",
+          ],
+        },
+        {
+          id: "coverage-matrix",
+          title: "Requirement Coverage Matrix",
+          status: "AI-generated",
+          badges: ["Requirement", "Acceptance criteria", "Test case"],
+          body: [
+            "Coverage links FRS requirements to acceptance criteria, QA scenarios, test cases, test data, API contract runs, defects, and ADO Test Plan artifacts.",
+          ],
+        },
+        {
+          id: "test-scenarios",
+          title: "Test Scenarios",
+          status: "AI-generated",
+          badges: ["Scenario", "Journey", "Risk"],
+          body: [
+            "Scenarios group test cases by customer journey, business capability, API area, and quality risk.",
+          ],
+        },
+        {
+          id: "test-cases",
+          title: "Test Cases",
+          status: "Draft",
+          badges: ["Given / When / Then", "Steps", "Expected result"],
+          body: [
+            "Each test case captures preconditions, steps, expected result, linked requirement, linked data, execution status, and ADO Test Case reference.",
+          ],
+        },
+        {
+          id: "test-data",
+          title: "Test Data",
+          status: "AI-generated",
+          badges: ["Synthetic", "Masked", "Approved"],
+          body: [
+            "Test data is managed as JSON fixtures with classification, ownership, masking needs, and requirement/test-case traceability.",
+          ],
+        },
+        {
+          id: "api-evidence",
+          title: "API Contract Test Evidence",
+          status: "AI-generated",
+          badges: ["200", "201", "400", "401", "Parity"],
+          body: [
+            "API-linked tests must use the API Contract Testing Workbench evidence for default success, created, validation error, and unauthorized outcomes.",
+          ],
+        },
+        {
+          id: "uat-evidence",
+          title: "UAT Evidence and Sign-off",
+          status: "Draft",
+          badges: ["UAT", "Business Lead", "Evidence"],
+          body: [
+            "UAT evidence must be attached and approved before QA sign-off can close the Quality Engineering gate.",
+          ],
+        },
+        {
+          id: "defects-closure",
+          title: "Defects, Retest, and Closure",
+          status: "Draft",
+          badges: ["Defect", "Retest", "Closure"],
+          body: [
+            "High and critical defects require closure, retest evidence, or explicit risk acceptance before QA sign-off.",
+          ],
+        },
+      ],
+      traceability: [
+        "FRS requirement -> Acceptance criteria -> QA scenario -> Test case",
+        "Test case -> Test data -> Test run evidence",
+        "API-linked test -> API contract curl result",
+        "Failed test -> Defect -> Retest evidence -> ADO Bug",
+      ],
+      approvals: [
+        "Functional Analyst: requirement and acceptance criteria source",
+        "QA Lead: test coverage and evidence approver",
+        "Business Lead: UAT sign-off",
+      ],
+      comments: [
+        "Confirm whether QA coverage should block full FRS approval for MTN Zambia.",
+        "Attach UAT evidence before closing the QA sign-off gate.",
+      ],
+      qualityChecks: [
+        { label: "Approved requirements have test coverage", state: "pass" },
+        { label: "API-linked requirements have contract evidence", state: "warn" },
+        { label: "High and critical defects are closed or risk accepted", state: "open" },
+        { label: "UAT evidence attached for sign-off", state: "open" },
+      ],
+    },
+  ],
+  hla: [
+    {
+      id: "hla-pack",
+      title: "High-Level Architecture Pack",
+      type: "HLA",
+      owner: "Architect",
+      approver: "Architecture Lead",
+      gate: "Architecture approval",
+      summary:
+        "Architecture approval pack with requirements traceability, as-is, transition, target views, ADRs, risks, and dependencies.",
+      icon: Columns3,
+      sections: [
+        {
+          id: "context",
+          title: "Architecture Context",
+          status: "AI-generated",
+          badges: ["TOGAF", "Context"],
+          body: [
+            "The HLA translates approved business and functional requirements into architecture views, state transitions, and decision records.",
+          ],
+        },
+        {
+          id: "drivers",
+          title: "Business Drivers",
+          status: "Reviewed",
+          badges: ["Customer experience", "Reuse", "Governance"],
+          body: [
+            "Primary drivers are consistent customer journeys, reusable integration patterns, architecture governance, and traceable delivery scope.",
+          ],
+        },
+        {
+          id: "architecture-scope",
+          title: "Scope",
+          status: "AI-generated",
+          badges: ["Business", "Information", "Application", "Integration"],
+          body: [
+            "Release one architecture scope covers business, information, application, and integration views.",
+          ],
+        },
+        {
+          id: "principles",
+          title: "Architecture Principles",
+          status: "Draft",
+          badges: ["Reuse", "API first", "Governance"],
+          body: [
+            "Prefer governed patterns, API-first integration, human-approved framework mapping, and reusable architecture decisions.",
+          ],
+        },
+        {
+          id: "req-trace",
+          title: "Requirements Traceability",
+          status: "Reviewed",
+          badges: ["BRS", "FRS", "Architecture"],
+          body: [
+            "Each architecture impact traces to an approved business or functional requirement and carries eTOM or SID context where applicable.",
+          ],
+        },
+        {
+          id: "asis",
+          title: "As-Is Architecture",
+          status: "Draft",
+          badges: ["Baseline", "Constraints"],
+          body: [
+            "Current customer, product, order, and support information is distributed across MTN Zambia systems and exposed through inconsistent channels.",
+          ],
+        },
+        {
+          id: "transition",
+          title: "Transition Architecture",
+          status: "AI-generated",
+          badges: ["Migration", "Intermediate"],
+          body: [
+            "Transition state normalizes journey-specific data through an integration layer while preserving existing fulfilment systems.",
+          ],
+        },
+        {
+          id: "target",
+          title: "Target Architecture",
+          status: "AI-generated",
+          badges: ["Canonical model", "API contracts"],
+          body: [
+            "Target state uses SID-referenced canonical concepts, clear ownership, governed APIs, and traceable architecture decisions.",
+          ],
+        },
+        {
+          id: "business-view",
+          title: "Business Architecture",
+          status: "Reviewed",
+          badges: ["Capabilities", "Processes", "eTOM"],
+          body: [
+            "Business Architecture captures capabilities, processes, actors, business services, and eTOM alignment.",
+          ],
+        },
+        {
+          id: "information-view",
+          title: "Information Architecture",
+          status: "AI-generated",
+          badges: ["Entities", "SID", "Ownership"],
+          body: [
+            "Information Architecture captures business entities, information flows, SID alignment, ownership, and lifecycle rules.",
+          ],
+        },
+        {
+          id: "application-view",
+          title: "Application and Integration Architecture",
+          status: "Draft",
+          badges: ["Apps", "APIs", "Events"],
+          body: [
+            "Application and Integration Architecture captures systems, services, APIs, events, middleware, and gateway responsibilities.",
+          ],
+        },
+        {
+          id: "security-technology",
+          title: "Security and Technology Notes",
+          status: "Draft",
+          badges: ["Identity", "Azure", "Observability"],
+          body: [
+            "Security and Technology Architecture are captured as scoped notes in MVP and can become full views in the next increment.",
+          ],
+        },
+        {
+          id: "raids",
+          title: "Risks, Assumptions, Issues, Dependencies",
+          status: "AI-generated",
+          badges: ["RAID", "Governance"],
+          body: [
+            "Architecture risks, assumptions, issues, and dependencies must be visible before approval and linked to impacted views.",
+          ],
+        },
+        {
+          id: "adrs",
+          title: "Architecture Decisions / ADRs",
+          status: "Reviewed",
+          badges: ["ADR-001", "ADR-002"],
+          body: [
+            "ADRs capture significant choices such as canonical data strategy, gateway usage, eventing boundaries, and migration sequencing.",
+          ],
+        },
+        {
+          id: "hla-approval",
+          title: "Approval Section",
+          status: "Draft",
+          badges: ["Architecture Lead"],
+          body: [
+            "Architecture Lead approval is blocked until as-is, transition, target, views, ADRs, risks, and dependencies are reviewed.",
+          ],
+        },
+      ],
+      traceability: [
+        "REQ-001 -> Information Architecture balance concept",
+        "FR-002 -> Application / Integration bundle order flow",
+        "ADR-001 -> SID canonical model",
+        "Architecture view -> Approval pack",
+      ],
+      approvals: [
+        "Architect: author",
+        "Architecture Lead: approver",
+        "Security / Technology leads: specialist reviewers",
+      ],
+      comments: [
+        "Confirm if deployment view is needed for initial approval.",
+        "Target APIs need named ownership before final sign-off.",
+      ],
+      qualityChecks: [
+        { label: "As-is, transition, and target captured", state: "pass" },
+        { label: "Business and Information views complete", state: "pass" },
+        { label: "ADRs linked to requirements", state: "warn" },
+        { label: "Security and Technology views expanded", state: "open" },
+      ],
+    },
+  ],
+};
+
+const etomSidRows = [
+  {
+    requirement: "Customer checks balance",
+    etom: "Customer Interface Management / Customer Information Management",
+    sid: "Customer / Account-related information",
+    owner: "FA approves",
+  },
+  {
+    requirement: "Customer buys bundle",
+    etom: "Selling / Order Handling",
+    sid: "Product Offering / Customer Order",
+    owner: "FA approves",
+  },
+  {
+    requirement: "Customer logs support ticket",
+    etom: "Problem Handling / Customer QoS/SLA Management",
+    sid: "Trouble Ticket / Customer Problem",
+    owner: "FA approves",
+  },
+];
+
+const architectureStates = [
+  {
+    view: "Business",
+    icon: Route,
+    asIs: "Fragmented customer journeys across digital and assisted channels.",
+    transition: "Priority journeys harmonized with eTOM process ownership.",
+    target: "Capabilities, processes, actors, and services governed as reusable assets.",
+  },
+  {
+    view: "Information",
+    icon: Database,
+    asIs: "Customer, product, order, and ticket data spread across MTN Zambia systems.",
+    transition: "Journey data normalized through integration mapping and review.",
+    target: "SID-referenced canonical model with clear ownership and contracts.",
+  },
+  {
+    view: "Application",
+    icon: Boxes,
+    asIs: "Channel systems call local services with inconsistent responsibility boundaries.",
+    transition: "Reusable services introduced for priority journeys and fulfilment paths.",
+    target: "Application services expose governed capabilities with traceable ownership.",
+  },
+  {
+    view: "Integration",
+    icon: Network,
+    asIs: "Point-to-point integrations and varied gateway standards.",
+    transition: "MADAPI, Apigee, and APIM contracts aligned for selected journeys.",
+    target: "TMF-aligned APIs, events, and error contracts governed by standards.",
+  },
+];
+
+const exportTargets = ["Word", "PDF", "Markdown", "OpenSpec", "Azure DevOps"];
+
+const functionalNeeds = [
+  {
+    title: "Identity and roles",
+    detail: "Admin, Business Owner, FA, Architect, Business Lead, FA Lead, and Architecture Lead permissions.",
+  },
+  {
+    title: "Structured data store",
+    detail: "Versioned requirements, sections, mappings, comments, approvals, gates, and audit history.",
+  },
+  {
+    title: "AI orchestration",
+    detail: "Stage-aware prompts, framework retrieval, mapping suggestions, and human approval checkpoints.",
+  },
+  {
+    title: "Reference catalogues",
+    detail: "Curated eTOM, SID, TOGAF, Open API, pattern, and template libraries.",
+  },
+  {
+    title: "Workflow engine",
+    detail: "Gate validation, approval routing, review comments, notifications, and exception handling.",
+  },
+  {
+    title: "Exports and integrations",
+    detail: "Word, PDF, Markdown, OpenSpec, Azure DevOps, backlog, and test-management connectors.",
+  },
+];
+
+const initialStatuses = Object.values(documentsByStage)
+  .flat()
+  .reduce<Record<string, Record<string, SectionStatus>>>((documents, document) => {
+    documents[document.id] = document.sections.reduce<Record<string, SectionStatus>>(
+      (sections, section) => {
+        sections[section.id] = section.status;
+        return sections;
+      },
+      {},
+    );
+    return documents;
+  }, {});
+
+const initialSectionBodies = Object.values(documentsByStage)
+  .flat()
+  .reduce<Record<string, Record<string, string[]>>>((documents, document) => {
+    documents[document.id] = document.sections.reduce<Record<string, string[]>>(
+      (sections, section) => {
+        sections[section.id] = section.body;
+        return sections;
+      },
+      {},
+    );
+    return documents;
+  }, {});
+
+const initialSectionVisuals = Object.values(documentsByStage)
+  .flat()
+  .reduce<Record<string, Record<string, SectionVisual[]>>>((documents, document) => {
+    documents[document.id] = document.sections.reduce<Record<string, SectionVisual[]>>(
+      (sections, section) => {
+        sections[section.id] = section.visuals ?? [];
+        return sections;
+      },
+      {},
+    );
+    return documents;
+  }, {});
+
+function logicalArtifactId(id: string) {
+  const marker = "::";
+  const index = id.lastIndexOf(marker);
+  return index >= 0 ? id.slice(index + marker.length) : id;
+}
+
+function documentIconFor(stageKey: StageKey, documentType: string, documentId: string): LucideIcon {
+  const logicalId = logicalArtifactId(documentId);
+  if (logicalId === "standards-os") {
+    return Library;
+  }
+  if (logicalId === "api-contracts") {
+    return Network;
+  }
+  if (logicalId === "qa-assurance" || stageKey === "quality") {
+    return FlaskConical;
+  }
+  if (logicalId === "hla-pack" || stageKey === "hla") {
+    return Layers3;
+  }
+  if (/frs/i.test(documentType)) {
+    return ClipboardList;
+  }
+  return FileText;
+}
+
+function buildSectionStatusesForDocuments(source: Record<StageKey, DocumentConfig[]>) {
+  return Object.values(source)
+    .flat()
+    .reduce<Record<string, Record<string, SectionStatus>>>((documents, document) => {
+      documents[document.id] = document.sections.reduce<Record<string, SectionStatus>>((sections, section) => {
+        sections[section.id] = section.status;
+        return sections;
+      }, {});
+      return documents;
+    }, {});
+}
+
+function buildSectionBodiesForDocuments(source: Record<StageKey, DocumentConfig[]>) {
+  return Object.values(source)
+    .flat()
+    .reduce<Record<string, Record<string, string[]>>>((documents, document) => {
+      documents[document.id] = document.sections.reduce<Record<string, string[]>>((sections, section) => {
+        sections[section.id] = section.body;
+        return sections;
+      }, {});
+      return documents;
+    }, {});
+}
+
+function buildSectionVisualsForDocuments(source: Record<StageKey, DocumentConfig[]>) {
+  return Object.values(source)
+    .flat()
+    .reduce<Record<string, Record<string, SectionVisual[]>>>((documents, document) => {
+      documents[document.id] = document.sections.reduce<Record<string, SectionVisual[]>>((sections, section) => {
+        sections[section.id] = section.visuals ?? [];
+        return sections;
+      }, {});
+      return documents;
+    }, {});
+}
+
+function buildDocumentsByStageFromSnapshot(documents: DocumentConfig[]) {
+  const next: Record<StageKey, DocumentConfig[]> = {
+    business: [],
+    hla: [],
+    quality: [],
+    standards: [],
+  };
+
+  for (const document of documents) {
+    const stageKey = document.stageKey && ["standards", "business", "hla", "quality"].includes(document.stageKey)
+      ? document.stageKey
+      : "business";
+    next[stageKey as StageKey].push({
+      ...document,
+      approvals: document.approvals ?? [],
+      comments: document.comments ?? [],
+      icon: documentIconFor(stageKey as StageKey, document.type, document.id),
+      qualityChecks: document.qualityChecks ?? [],
+      sections: document.sections ?? [],
+      traceability: document.traceability ?? [],
+    });
+  }
+
+  for (const stage of stages) {
+    if (!next[stage.key].length) {
+      next[stage.key] = documentsByStage[stage.key];
+    }
+  }
+
+  return next;
+}
+
+function readStoredBoolean(key: string, fallback: boolean) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+  const value = window.localStorage.getItem(key);
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  return fallback;
+}
+
+function readStoredString(key: string, fallback: string) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+  const value = window.localStorage.getItem(key);
+  return value && value.trim() ? value : fallback;
+}
+
+function readStoredRailTab(fallback: RailTab) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+  const value = window.localStorage.getItem(uiPreferenceKeys.railActiveTab);
+  return railTabs.includes(value as RailTab) ? (value as RailTab) : fallback;
+}
+
+function writeStoredPreference(key: string, value: string | boolean) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.localStorage.setItem(key, String(value));
+}
+
+function readInitialUrlState(): {
+  doc?: string;
+  project?: string;
+  section?: string;
+  stage?: StageKey;
+} {
+  if (typeof window === "undefined") {
+    return {};
+  }
+  const params = new URLSearchParams(window.location.search);
+  const stageParam = params.get("stage");
+  const validStages: StageKey[] = ["standards", "business", "hla", "quality"];
+  return {
+    doc: params.get("doc") ?? undefined,
+    project: params.get("project") ?? undefined,
+    section: params.get("section") ?? undefined,
+    stage: validStages.includes(stageParam as StageKey) ? (stageParam as StageKey) : undefined,
+  };
+}
+
+function App() {
+  const initialUrlState = useMemo(() => readInitialUrlState(), []);
+  const [activeStage, setActiveStage] = useState<StageKey>(initialUrlState.stage ?? "standards");
+  const [activeDocumentId, setActiveDocumentId] = useState(initialUrlState.doc ?? "standards-os");
+  const [selectedSectionId, setSelectedSectionId] = useState(initialUrlState.section ?? "standards-library");
+  const [selectedArchitectureView, setSelectedArchitectureView] = useState("Business");
+  const [activeProjectId, setActiveProjectId] = useState(
+    () => initialUrlState.project ?? readStoredString(uiPreferenceKeys.activeProjectId, "default"),
+  );
+  const [backendProjectId, setBackendProjectId] = useState(activeProjectId);
+  const [backendReady, setBackendReady] = useState(false);
+  const [chatSessionId, setChatSessionId] = useState("");
+  const [currentRole, setCurrentRole] = useState("Functional Analyst");
+  const [governanceMessage, setGovernanceMessage] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
+  const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
+  const [triagingActionIds, setTriagingActionIds] = useState<Set<string>>(new Set());
+  const [documentsByStageState, setDocumentsByStageState] = useState(documentsByStage);
+  const [sectionStatuses, setSectionStatuses] = useState(initialStatuses);
+  const [sectionBodies, setSectionBodies] = useState(initialSectionBodies);
+  const [sectionVisuals, setSectionVisuals] = useState(initialSectionVisuals);
+  const [sectionSyncStatuses, setSectionSyncStatuses] = useState<
+    Record<string, Record<string, SectionSyncMetadata>>
+  >({});
+  const [theme, setTheme] = useState<ThemeMode>("light");
+  const [draftMessage, setDraftMessage] = useState("");
+  const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocument[]>([]);
+  const [adoOrganizationUrl, setAdoOrganizationUrl] = useState("");
+  const [adoProjectReference, setAdoProjectReference] = useState("MTN Digital Journey Enablement");
+  const [adoStatus, setAdoStatus] = useState<AdoSyncStatus>("unlinked");
+  const [adoMessage, setAdoMessage] = useState(
+    "Enter an Azure DevOps organization URL and project reference to link this workspace.",
+  );
+  const [adoBusyAction, setAdoBusyAction] = useState("");
+  const [adoRemoteRefs, setAdoRemoteRefs] = useState<AdoRemoteRefs>({ wikiPages: [], workItems: [] });
+  const [adoPreview, setAdoPreview] = useState<AdoPreview | undefined>();
+  const [adoImportedDrafts, setAdoImportedDrafts] = useState<AdoImportedDraft[]>([]);
+  const [adoPublishResult, setAdoPublishResult] = useState<AdoPublishResult | undefined>();
+  const [adoProjectSearchQuery, setAdoProjectSearchQuery] = useState("");
+  const [adoProjectSearchResults, setAdoProjectSearchResults] = useState<AdoProjectSearchResult[]>([]);
+  const [adoProjectSearchMessage, setAdoProjectSearchMessage] = useState("");
+  const [pendingPulledAdoImport, setPendingPulledAdoImport] = useState<
+    { importedDrafts: AdoImportedDraft[]; message: string; projectId: string } | undefined
+  >();
+  const [localProjects, setLocalProjects] = useState<LocalProject[]>([]);
+  const [currentProject, setCurrentProject] = useState<LocalProject | undefined>();
+  const [projectBusyAction, setProjectBusyAction] = useState("");
+  const [projectMessage, setProjectMessage] = useState("");
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [activeRailTab, setActiveRailTab] = useState<RailTab>(() => readStoredRailTab("Gate"));
+  const [adoPanelOpen, setAdoPanelOpen] = useState(
+    () => !readStoredBoolean(uiPreferenceKeys.adoPanelCollapsed, true),
+  );
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState("");
+  const [focusMode, setFocusMode] = useState(() => readStoredBoolean(uiPreferenceKeys.focusMode, false));
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(() =>
+    readStoredBoolean(uiPreferenceKeys.leftPanelCollapsed, false),
+  );
+  const [leftPanelWidth, setLeftPanelWidth] = useState(390);
+  const [readinessOpen, setReadinessOpen] = useState(
+    () => !readStoredBoolean(uiPreferenceKeys.readinessCollapsed, true),
+  );
+  const [referenceMaterials, setReferenceMaterials] = useState<ReferenceMaterial[]>([]);
+  const [rightRailCollapsed, setRightRailCollapsed] = useState(() =>
+    readStoredBoolean(uiPreferenceKeys.rightRailCollapsed, true),
+  );
+  const [rightPanelWidth, setRightPanelWidth] = useState(230);
+  const [sectionReferences, setSectionReferences] = useState<SectionReference[]>([]);
+  const [sectionVersions, setSectionVersions] = useState<SectionVersion[]>([]);
+  const [standardsDocuments, setStandardsDocuments] = useState<StandardsDocument[]>([]);
+  const [standardsDocumentMessage, setStandardsDocumentMessage] = useState("");
+  const [traceabilityMap, setTraceabilityMap] = useState<TraceabilityMap>({
+    blockers: [],
+    links: [],
+    nodes: [],
+  });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: 1,
+      role: "assistant",
+      text: "I am ready to shape the controlled standards baseline. Start with templates, gates, quality rules, or reference frameworks.",
+    },
+  ]);
+
+  const activeStageConfig = useMemo(
+    () => stages.find((stage) => stage.key === activeStage) ?? stages[0],
+    [activeStage],
+  );
+  const stageDocuments = documentsByStageState[activeStage];
+  const activeStageDocumentIds = useMemo(
+    () => new Set(stageDocuments.map((document) => document.id)),
+    [stageDocuments],
+  );
+  const currentDocument =
+    stageDocuments.find((document) => document.id === activeDocumentId) ?? stageDocuments[0];
+  const selectedSection =
+    currentDocument.sections.find((section) => section.id === selectedSectionId) ??
+    currentDocument.sections[0];
+  const currentStatus =
+    sectionStatuses[currentDocument.id]?.[selectedSection.id] ?? selectedSection.status;
+  const selectedSectionBody =
+    sectionBodies[currentDocument.id]?.[selectedSection.id] ?? selectedSection.body;
+  const selectedSectionVisuals =
+    sectionVisuals[currentDocument.id]?.[selectedSection.id] ?? selectedSection.visuals ?? [];
+  const selectedSectionSync =
+    sectionSyncStatuses[currentDocument.id]?.[selectedSection.id] ??
+    selectedSection.sync ??
+    ({ syncStatus: "not posted" } satisfies SectionSyncMetadata);
+  const selectedSectionAdoUrl = selectedSectionSync.adoPageWebUrl ?? selectedSectionSync.remoteUrl;
+  const reviewedCount = currentDocument.sections.filter((section) =>
+    ["Reviewed", "Approved"].includes(sectionStatuses[currentDocument.id]?.[section.id] ?? section.status),
+  ).length;
+  const completion = Math.round((reviewedCount / currentDocument.sections.length) * 100);
+  const visiblePendingActions = pendingActions.filter((action) => {
+    const actionDocumentId = getActionDocumentId(action);
+    const actionSectionId = getActionSectionId(action);
+
+    if (actionDocumentId && !activeStageDocumentIds.has(actionDocumentId)) {
+      return false;
+    }
+
+    if (actionDocumentId === currentDocument.id) {
+      return true;
+    }
+
+    return !actionDocumentId || !actionSectionId;
+  });
+  const selectedSectionPendingActions = visiblePendingActions.filter(
+    (action) => getActionDocumentId(action) === currentDocument.id && getActionSectionId(action) === selectedSection.id,
+  );
+  const actionHistory = governedActions.length ? governedActions : pendingActions;
+  const actionPlans = actionHistory.filter((action) => Boolean(action.payload.derivedWorkItemPlan));
+  const recentGovernedActions = actionHistory.slice(0, 12);
+  const contextualReferences = useMemo(
+    () =>
+      filterReferenceMaterials(referenceMaterials, {
+        documentType: currentDocument.type,
+        sectionTitle: selectedSection.title,
+        stage: activeStage,
+      }),
+    [activeStage, currentDocument.type, referenceMaterials, selectedSection.title],
+  );
+  const selectedSectionReferences = sectionReferences.filter(
+    (reference) => reference.document_id === currentDocument.id && reference.section_id === selectedSection.id,
+  );
+  const selectedSectionVersions = sectionVersions.filter(
+    (version) => version.documentId === currentDocument.id && version.sectionId === selectedSection.id,
+  );
+  const selectedSectionRemoteRefs = [
+    ...(adoRemoteRefs.wikiPages ?? []),
+    ...(adoRemoteRefs.workItems ?? []),
+    ...(adoRemoteRefs.testPlans ?? []),
+    ...(adoRemoteRefs.testSuites ?? []),
+    ...(adoRemoteRefs.testCases ?? []),
+    ...(adoRemoteRefs.testRuns ?? []),
+    ...(adoRemoteRefs.bugs ?? []),
+  ].filter((ref) => ref.localId === `${currentDocument.id}:${selectedSection.id}` || ref.localId === currentDocument.id);
+
+  const loadLocalProjects = async () => {
+    try {
+      const response = await fetch("/api/projects");
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setLocalProjects((result.projects ?? []) as LocalProject[]);
+      }
+    } catch {
+      setProjectMessage("Could not refresh local project list.");
+    }
+  };
+
+  const resetProjectScopedState = () => {
+    setChatSessionId("");
+    setMessages([
+      {
+        id: Date.now(),
+        role: "assistant",
+        text: stageIntro(activeStage),
+      },
+    ]);
+    setPendingActions([]);
+    setUploadedDocuments([]);
+    setAdoRemoteRefs({ wikiPages: [], workItems: [] });
+    setAdoPreview(undefined);
+    setAdoImportedDrafts([]);
+    setAdoPublishResult(undefined);
+    setReferenceMaterials([]);
+    setSectionReferences([]);
+    setSectionVersions([]);
+    setStandardsDocuments([]);
+    setTraceabilityMap({ blockers: [], links: [], nodes: [] });
+  };
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.railActiveTab, activeRailTab);
+  }, [activeRailTab]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.activeProjectId, activeProjectId);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.adoPanelCollapsed, !adoPanelOpen);
+  }, [adoPanelOpen]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.focusMode, focusMode);
+  }, [focusMode]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.leftPanelCollapsed, leftPanelCollapsed);
+  }, [leftPanelCollapsed]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.readinessCollapsed, !readinessOpen);
+  }, [readinessOpen]);
+
+  useEffect(() => {
+    writeStoredPreference(uiPreferenceKeys.rightRailCollapsed, rightRailCollapsed);
+  }, [rightRailCollapsed]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const params = new URLSearchParams();
+    if (backendProjectId && backendProjectId !== "default") {
+      params.set("project", backendProjectId);
+    }
+    params.set("stage", activeStage);
+    params.set("doc", activeDocumentId);
+    params.set("section", selectedSectionId);
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      query ? `${window.location.pathname}?${query}` : window.location.pathname,
+    );
+  }, [activeDocumentId, activeStage, backendProjectId, selectedSectionId]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = readInitialUrlState();
+      if (next.project) {
+        setActiveProjectId(next.project);
+      }
+      if (next.stage) {
+        setActiveStage(next.stage);
+      }
+      if (next.doc) {
+        setActiveDocumentId(next.doc);
+      }
+      if (next.section) {
+        setSelectedSectionId(next.section);
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const handleCommandShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandPaletteOpen((current) => !current);
+      }
+      if (event.key === "Escape") {
+        setCommandPaletteOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleCommandShortcut);
+    return () => window.removeEventListener("keydown", handleCommandShortcut);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadWorkbench = async () => {
+      try {
+        setBackendReady(false);
+        resetProjectScopedState();
+        const response = await fetch(`/api/projects/${activeProjectId}/workbench`);
+        const result = await readJsonResponse(response);
+
+        if (!response.ok) {
+          throw new Error(result.error ?? "Workbench load failed.");
+        }
+
+        if (cancelled) {
+          return;
+        }
+
+        if (result.project?.id) {
+          setBackendProjectId(String(result.project.id));
+          writeStoredPreference(uiPreferenceKeys.activeProjectId, String(result.project.id));
+        }
+        if (result.project) {
+          const project = result.project as LocalProject;
+          setCurrentProject(project);
+          setLocalProjects((current) => {
+            const remaining = current.filter((item) => item.id !== project.id);
+            return [project, ...remaining].sort((left, right) =>
+              String(right.updated_at ?? right.created_at ?? "").localeCompare(String(left.updated_at ?? left.created_at ?? "")),
+            );
+          });
+        }
+        if (result.project?.current_role) {
+          setCurrentRole(String(result.project.current_role));
+        }
+        setAdoOrganizationUrl(String(result.project?.ado_org_url ?? ""));
+        setAdoProjectReference(String(result.project?.ado_project_reference ?? result.project?.name ?? ""));
+        if (result.project?.sync_status && result.project.sync_status !== "local") {
+          setAdoStatus(String(result.project.sync_status) as AdoSyncStatus);
+        } else {
+          setAdoStatus("unlinked");
+        }
+        setAdoRemoteRefs(normalizeRemoteRefs(result.remoteRefs, result.project));
+
+        const loadedDocuments = buildDocumentsByStageFromSnapshot((result.documents ?? []) as DocumentConfig[]);
+        setDocumentsByStageState(loadedDocuments);
+        setSectionStatuses(buildSectionStatusesForDocuments(loadedDocuments));
+        setSectionBodies(buildSectionBodiesForDocuments(loadedDocuments));
+        setSectionVisuals(buildSectionVisualsForDocuments(loadedDocuments));
+        setSectionSyncStatuses({});
+        applyWorkbenchDocuments(result.documents ?? []);
+        setGovernedActions((result.governedActions ?? result.pendingActions ?? []) as ProposedAction[]);
+        setPendingActions((result.pendingActions ?? []) as ProposedAction[]);
+        setReferenceMaterials((result.referenceMaterials ?? []) as ReferenceMaterial[]);
+        setSectionReferences((result.sectionReferences ?? []) as SectionReference[]);
+        setSectionVersions((result.sectionVersions ?? []) as SectionVersion[]);
+        setStandardsDocuments((result.standardsDocuments ?? []) as StandardsDocument[]);
+        setTraceabilityMap(
+          (result.traceabilityMap as TraceabilityMap | undefined) ?? {
+            blockers: [],
+            links: [],
+            nodes: [],
+          },
+        );
+        if (pendingPulledAdoImport?.projectId === String(result.project?.id ?? "")) {
+          setAdoImportedDrafts(pendingPulledAdoImport.importedDrafts);
+          setAdoMessage(pendingPulledAdoImport.message);
+          setAdoStatus("synced");
+          setProjectMessage(pendingPulledAdoImport.message);
+          setAdoPanelOpen(true);
+          setPendingPulledAdoImport(undefined);
+        }
+        setBackendReady(true);
+        void loadLocalProjects();
+      } catch (error) {
+        setBackendReady(false);
+        setGovernanceMessage(error instanceof Error ? error.message : "Could not load backend workbench.");
+      }
+    };
+
+    void loadWorkbench();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    const firstDocument = documentsByStageState[activeStage][0];
+    const currentStageDocument = documentsByStageState[activeStage].find(
+      (document) => document.id === activeDocumentId,
+    );
+    if (!currentStageDocument) {
+      setActiveDocumentId(firstDocument.id);
+      setSelectedSectionId(firstDocument.sections[0].id);
+    }
+    setChatSessionId("");
+    setMessages([
+      {
+        id: Date.now(),
+        role: "assistant",
+        text: stageIntro(activeStage),
+      },
+    ]);
+  }, [activeStage, documentsByStageState]);
+
+  useEffect(() => {
+    const document = documentsByStageState[activeStage].find((item) => item.id === activeDocumentId);
+    if (document && !document.sections.some((section) => section.id === selectedSectionId)) {
+      setSelectedSectionId(document.sections[0].id);
+    }
+  }, [activeDocumentId, activeStage, documentsByStageState, selectedSectionId]);
+
+  useEffect(() => {
+    if (!backendReady) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const ensureSession = async () => {
+      try {
+        const response = await fetch(`/api/projects/${backendProjectId}/chat/sessions`, {
+          body: JSON.stringify({
+            documentId: currentDocument.id,
+            sectionId: selectedSection.id,
+            stageKey: activeStage,
+            title: `${activeStageConfig.title} / ${currentDocument.type} / ${selectedSection.title}`,
+          }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        });
+        const result = await readJsonResponse(response);
+
+        if (!response.ok) {
+          throw new Error(result.error ?? "Could not create chat session.");
+        }
+
+        if (cancelled) {
+          return;
+        }
+
+        setChatSessionId(String(result.session.id));
+        const persistedMessages = (result.messages ?? []) as Array<{
+          attachments?: string[];
+          id: string;
+          role: "assistant" | "user";
+          text: string;
+        }>;
+
+        if (persistedMessages.length > 0) {
+          setMessages(
+            persistedMessages
+              .filter((message) => message.role === "assistant" || message.role === "user")
+              .map((message) => ({
+                attachments: message.attachments,
+                id: message.id,
+                role: message.role,
+                text: message.text,
+              })),
+          );
+        } else {
+          setMessages([
+            {
+              id: Date.now(),
+              role: "assistant",
+              text: `${stageIntro(activeStage)} I am currently focused on ${currentDocument.type} / ${selectedSection.title}.`,
+            },
+          ]);
+        }
+      } catch (error) {
+        setGovernanceMessage(error instanceof Error ? error.message : "Chat session setup failed.");
+      }
+    };
+
+    void ensureSession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeStage,
+    activeStageConfig.title,
+    backendProjectId,
+    backendReady,
+    currentDocument.id,
+    currentDocument.type,
+    selectedSection.id,
+    selectedSection.title,
+  ]);
+
+  const applyWorkbenchDocuments = (
+    documents: Array<{
+      id: string;
+      sections: Array<{
+        body: string[];
+        id: string;
+        status: SectionStatus;
+        sync?: SectionSyncMetadata;
+        visuals?: SectionVisual[];
+      }>;
+    }>,
+  ) => {
+    if (!documents.length) {
+      return;
+    }
+
+    setSectionBodies((current) => {
+      const next = { ...current };
+      for (const document of documents) {
+        next[document.id] = {
+          ...next[document.id],
+          ...Object.fromEntries(document.sections.map((section) => [section.id, section.body])),
+        };
+      }
+      return next;
+    });
+
+    setSectionStatuses((current) => {
+      const next = { ...current };
+      for (const document of documents) {
+        next[document.id] = {
+          ...next[document.id],
+          ...Object.fromEntries(document.sections.map((section) => [section.id, section.status])),
+        };
+      }
+      return next;
+    });
+
+    setSectionSyncStatuses((current) => {
+      const next = { ...current };
+      for (const document of documents) {
+        next[document.id] = {
+          ...next[document.id],
+          ...Object.fromEntries(
+            document.sections.map((section) => [
+              section.id,
+              section.sync ?? ({ syncStatus: "not posted" } satisfies SectionSyncMetadata),
+            ]),
+          ),
+        };
+      }
+      return next;
+    });
+
+    setSectionVisuals((current) => {
+      const next = { ...current };
+      for (const document of documents) {
+        next[document.id] = {
+          ...next[document.id],
+          ...Object.fromEntries(document.sections.map((section) => [section.id, section.visuals ?? []])),
+        };
+      }
+      return next;
+    });
+  };
+
+  const refreshWorkbenchMetadata = async () => {
+    const [versionsResponse, traceabilityResponse, referencesResponse] = await Promise.all([
+      fetch(`/api/projects/${backendProjectId}/section-versions`),
+      fetch(`/api/projects/${backendProjectId}/traceability-map`),
+      fetch(`/api/projects/${backendProjectId}/reference-materials`),
+    ]);
+
+    if (versionsResponse.ok) {
+      const result = await readJsonResponse(versionsResponse);
+      setSectionVersions((result.sectionVersions ?? []) as SectionVersion[]);
+    }
+
+    if (traceabilityResponse.ok) {
+      const result = await readJsonResponse(traceabilityResponse);
+      setTraceabilityMap(
+        (result.traceabilityMap as TraceabilityMap | undefined) ?? {
+          blockers: [],
+          links: [],
+          nodes: [],
+        },
+      );
+    }
+
+    if (referencesResponse.ok) {
+      const result = await readJsonResponse(referencesResponse);
+      setReferenceMaterials((result.referenceMaterials ?? []) as ReferenceMaterial[]);
+    }
+  };
+
+  const switchLocalProject = (projectId: string) => {
+    if (!projectId || projectId === backendProjectId) {
+      setProjectSwitcherOpen(false);
+      return;
+    }
+    setProjectSwitcherOpen(false);
+    setProjectMessage("");
+    setActiveProjectId(projectId);
+    setBackendProjectId(projectId);
+  };
+
+  const createLocalProject = async () => {
+    const name = newProjectName.trim();
+    if (!name) {
+      setProjectMessage("Enter a project name before creating a local workbench project.");
+      return;
+    }
+    setProjectBusyAction("create");
+    setProjectMessage("");
+    try {
+      const response = await fetch("/api/projects", {
+        body: JSON.stringify({ name }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not create local project.");
+      }
+      const project = result.project as LocalProject;
+      setNewProjectName("");
+      setLocalProjects((current) => [project, ...current.filter((item) => item.id !== project.id)]);
+      setProjectMessage(`Created local project: ${project.name}.`);
+      switchLocalProject(project.id);
+    } catch (error) {
+      setProjectMessage(error instanceof Error ? error.message : "Could not create local project.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
+  const renameCurrentProject = async () => {
+    const currentName = currentProject?.name ?? "Workbench Project";
+    const name = window.prompt("Rename local workbench project", currentName)?.trim();
+    if (!name || name === currentName) {
+      return;
+    }
+    setProjectBusyAction("rename");
+    try {
+      const response = await fetch(`/api/projects/${backendProjectId}`, {
+        body: JSON.stringify({ name }),
+        headers: { "Content-Type": "application/json" },
+        method: "PATCH",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not rename local project.");
+      }
+      const project = result.project as LocalProject;
+      setCurrentProject(project);
+      setLocalProjects((current) => current.map((item) => (item.id === project.id ? project : item)));
+      setProjectMessage(`Renamed project to ${project.name}.`);
+    } catch (error) {
+      setProjectMessage(error instanceof Error ? error.message : "Could not rename local project.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
+  const updateCurrentRole = (role: string) => {
+    setCurrentRole(role);
+    void fetch(`/api/projects/${backendProjectId}`, {
+      body: JSON.stringify({ currentRole: role }),
+      headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+    })
+      .then((response) => readJsonResponse(response).then((result) => ({ response, result })))
+      .then(({ response, result }) => {
+        if (!response.ok) {
+          throw new Error(result.error ?? "Could not update project role.");
+        }
+        const project = result.project as LocalProject;
+        setCurrentProject(project);
+        setLocalProjects((current) => current.map((item) => (item.id === project.id ? project : item)));
+      })
+      .catch(() => {
+        setProjectMessage("Role changed locally, but project metadata was not updated.");
+      });
+  };
+
+  const addPrompt = (prompt: string, attachments: UploadedDocument[] = []) => {
+    void sendPromptToBackend(prompt, attachments);
+  };
+
+  const attachReferenceToSection = async (reference: ReferenceMaterial) => {
+    const response = await fetch(`/api/documents/${currentDocument.id}/sections/${selectedSection.id}/references`, {
+      body: JSON.stringify({ referenceId: reference.id }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+
+    if (!response.ok) {
+      setGovernanceMessage(result.error ?? "Could not link reference to section.");
+      return;
+    }
+
+    const linked = result.sectionReference as {
+      createdAt?: string;
+      documentId: string;
+      id: string;
+      referenceId: string;
+      sectionId: string;
+    };
+    setSectionReferences((current) => [
+      {
+        created_at: linked.createdAt,
+        document_id: linked.documentId,
+        id: linked.id,
+        reference_id: linked.referenceId,
+        section_id: linked.sectionId,
+        source: reference.source,
+        title: reference.title,
+        type: reference.type,
+        url: reference.url,
+      },
+      ...current.filter((item) => item.id !== linked.id),
+    ]);
+    setGovernanceMessage(`Linked reference to section: ${reference.title}`);
+  };
+
+  const sendDraftMessage = () => {
+    const trimmedMessage = draftMessage.trim();
+    if (!trimmedMessage && uploadedDocuments.length === 0) {
+      return;
+    }
+
+    addPrompt(
+      trimmedMessage || "Use the attached documents as source material for this stage.",
+      uploadedDocuments,
+    );
+    setDraftMessage("");
+    setUploadedDocuments([]);
+  };
+
+  const sendPromptToBackend = async (prompt: string, attachments: UploadedDocument[] = []) => {
+    const userMessageId = `user-${Date.now()}`;
+    const assistantMessageId = `assistant-${Date.now()}`;
+    const promptText = prompt || "Use the attached documents as source material for this stage.";
+
+    setMessages((current) => [
+      ...current,
+      {
+        attachments: attachments.map((document) => document.name),
+        id: userMessageId,
+        role: "user",
+        text: promptText,
+      },
+      {
+        id: assistantMessageId,
+        role: "assistant",
+        text: "",
+      },
+    ]);
+
+    if (!chatSessionId) {
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === assistantMessageId
+            ? {
+                ...message,
+                text: assistantResponse(activeStage, promptText, attachments),
+              }
+            : message,
+        ),
+      );
+      return;
+    }
+
+    setIsStreaming(true);
+    setGovernanceMessage("");
+
+    try {
+      const response = await fetch(`/api/chat/sessions/${chatSessionId}/stream`, {
+        body: JSON.stringify({
+          context: {
+            activeStage,
+            adoProjectReference,
+            attachedUploadIds: attachments.map((document) => document.uploadId ?? document.id),
+            currentDocumentId: currentDocument.id,
+            currentRole,
+            pendingProposal: selectedSectionPendingActions[0]
+              ? {
+                  previewMode: selectedSectionPendingActions[0].payload.previewMode,
+	                  text: formatProposedActionPreview(selectedSectionPendingActions[0]),
+	                  title: selectedSectionPendingActions[0].title,
+	                  type: selectedSectionPendingActions[0].type,
+	                  bddDrafts: selectedSectionPendingActions[0].payload.bddDrafts ?? [],
+	                  visualDrafts: selectedSectionPendingActions[0].payload.visualDrafts ?? [],
+	                }
+              : undefined,
+            projectId: backendProjectId,
+            selectedSectionId: selectedSection.id,
+          },
+          prompt: promptText,
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+
+      if (!response.ok || !response.body) {
+        const result = await readJsonResponse(response);
+        throw new Error(result.error ?? "Chat stream failed.");
+      }
+
+      await readSseStream(response.body, {
+        onAction: (action) => {
+          const targetedAction = {
+            ...action,
+            payload: {
+              ...action.payload,
+              documentId: action.payload.documentId ?? action.payload.targetDocumentId ?? currentDocument.id,
+              sectionId: action.payload.sectionId ?? action.payload.targetSectionId ?? selectedSection.id,
+            },
+          };
+          if (
+            targetedAction.payload.documentId &&
+            targetedAction.payload.sectionId &&
+            activeStageDocumentIds.has(targetedAction.payload.documentId)
+          ) {
+            setActiveDocumentId(targetedAction.payload.documentId);
+            setSelectedSectionId(targetedAction.payload.sectionId);
+          }
+          setPendingActions((current) => [
+            targetedAction,
+            ...current.filter((item) => item.id !== targetedAction.id),
+          ]);
+        },
+        onDelta: (delta) => {
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantMessageId
+                ? {
+                    ...message,
+                    text: `${message.text}${delta}`,
+                  }
+                : message,
+            ),
+          );
+        },
+        onDone: (payload) => {
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantMessageId
+                ? {
+                    ...message,
+                    source: payload.source,
+                    text: payload.text ?? message.text,
+                  }
+                : message,
+            ),
+          );
+        },
+        onError: (error) => {
+          setGovernanceMessage(error);
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Chat stream failed.";
+      setGovernanceMessage(message);
+      setMessages((current) =>
+        current.map((item) =>
+          item.id === assistantMessageId
+            ? {
+                ...item,
+                text: message,
+              }
+            : item,
+        ),
+      );
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
+  const handleDocumentUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    await uploadFiles(files);
+    event.target.value = "";
+  };
+
+  const handleComposerPaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboardFiles = extractClipboardFiles(event);
+
+    if (!clipboardFiles.length) {
+      return;
+    }
+
+    event.preventDefault();
+    await uploadFiles(clipboardFiles);
+  };
+
+  const uploadFiles = async (files: File[]) => {
+    if (!files.length) {
+      return;
+    }
+
+    for (const file of files) {
+      const localId = `${file.name}-${file.size}-${file.lastModified}`;
+      const pendingDocument: UploadedDocument = {
+        id: localId,
+        indexingStatus: "uploading",
+        name: file.name,
+        size: formatFileSize(file.size),
+        type: file.name.split(".").pop()?.toUpperCase() || "DOC",
+      };
+
+      setUploadedDocuments((current) => {
+        const existingIds = new Set(current.map((document) => document.id));
+        return existingIds.has(localId) ? current : [...current, pendingDocument];
+      });
+
+      try {
+        const formData = new FormData();
+        formData.append("file", file);
+        const uploadResponse = await fetch(`/api/projects/${backendProjectId}/uploads`, {
+          body: formData,
+          method: "POST",
+        });
+        const uploadResult = await readJsonResponse(uploadResponse);
+
+        if (!uploadResponse.ok) {
+          throw new Error(uploadResult.error ?? "Upload failed.");
+        }
+
+        const uploaded = uploadResult.upload;
+        setUploadedDocuments((current) =>
+          current.map((document) =>
+            document.id === localId
+              ? {
+                  ...document,
+                  id: String(uploaded.id),
+                  indexingStatus: String(uploaded.indexing_status ?? "stored"),
+                  uploadId: String(uploaded.id),
+                }
+              : document,
+          ),
+        );
+
+        void indexUploadedDocument(String(uploaded.id));
+      } catch (error) {
+        setUploadedDocuments((current) =>
+          current.map((document) =>
+            document.id === localId
+              ? {
+                  ...document,
+                  indexingStatus: error instanceof Error ? error.message : "upload failed",
+                }
+              : document,
+          ),
+        );
+      }
+    }
+  };
+
+  const refreshStandardsDocuments = async () => {
+    const response = await fetch("/api/standards-documents");
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not load standards documents.");
+    }
+    setStandardsDocuments((result.standardsDocuments ?? []) as StandardsDocument[]);
+  };
+
+  const createStandardsDocument = async (
+    category: StandardsDocumentCategory,
+    file: File,
+    metadata?: { description?: string; title?: string },
+  ) => {
+    const formData = new FormData();
+    formData.append("category", category);
+    formData.append("title", metadata?.title?.trim() || file.name);
+    formData.append("description", metadata?.description?.trim() || "");
+    formData.append("file", file, file.name);
+
+    const response = await fetch("/api/standards-documents", {
+      body: formData,
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not upload standards document.");
+    }
+    setStandardsDocuments((current) => [
+      result.standardsDocument as StandardsDocument,
+      ...current.filter((document) => document.id !== result.standardsDocument.id),
+    ]);
+    setStandardsDocumentMessage(`Uploaded ${file.name}.`);
+  };
+
+  const updateStandardsDocument = async (
+    standardsDocumentId: string,
+    patch: { category?: StandardsDocumentCategory; description?: string; title?: string },
+  ) => {
+    const response = await fetch(`/api/standards-documents/${standardsDocumentId}`, {
+      body: JSON.stringify(patch),
+      headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not update standards document.");
+    }
+    setStandardsDocuments((current) =>
+      current.map((document) =>
+        document.id === standardsDocumentId ? (result.standardsDocument as StandardsDocument) : document,
+      ),
+    );
+    setStandardsDocumentMessage("Standards document updated.");
+  };
+
+  const replaceStandardsDocumentFile = async (standardsDocumentId: string, file: File) => {
+    const formData = new FormData();
+    formData.append("file", file, file.name);
+    const response = await fetch(`/api/standards-documents/${standardsDocumentId}/file`, {
+      body: formData,
+      method: "PUT",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not replace standards document file.");
+    }
+    setStandardsDocuments((current) =>
+      current.map((document) =>
+        document.id === standardsDocumentId ? (result.standardsDocument as StandardsDocument) : document,
+      ),
+    );
+    setStandardsDocumentMessage(`Replaced file with ${file.name}.`);
+  };
+
+  const deleteStandardsDocument = async (standardsDocumentId: string) => {
+    const target = standardsDocuments.find((document) => document.id === standardsDocumentId);
+    if (target && !window.confirm(`Delete "${target.title}" from standards documents?`)) {
+      return;
+    }
+    const response = await fetch(`/api/standards-documents/${standardsDocumentId}`, {
+      method: "DELETE",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not delete standards document.");
+    }
+    setStandardsDocuments((current) => current.filter((document) => document.id !== standardsDocumentId));
+    setStandardsDocumentMessage("Standards document deleted.");
+  };
+
+  const removeUploadedDocument = (documentId: string) => {
+    setUploadedDocuments((current) => current.filter((document) => document.id !== documentId));
+  };
+
+  const indexUploadedDocument = async (uploadId: string) => {
+    setUploadedDocuments((current) =>
+      current.map((document) =>
+        document.uploadId === uploadId || document.id === uploadId
+          ? { ...document, indexingStatus: "indexing" }
+          : document,
+      ),
+    );
+
+    const response = await fetch(`/api/uploads/${uploadId}/index`, { method: "POST" });
+    const result = await readJsonResponse(response);
+    setUploadedDocuments((current) =>
+      current.map((document) =>
+        document.uploadId === uploadId || document.id === uploadId
+          ? {
+              ...document,
+              indexingStatus: response.ok
+                ? String(result.upload?.indexing_status ?? "indexed")
+                : result.error ?? "indexing failed",
+            }
+          : document,
+      ),
+    );
+  };
+
+  const updateSelectedStatus = async (status: SectionStatus) => {
+    if (status === "Approved") {
+      const approvalResponse = await fetch(
+        `/api/documents/${currentDocument.id}/sections/${selectedSection.id}/approvals`,
+        {
+        body: JSON.stringify({ actorRole: currentRole, decision: "approved" }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+        },
+      );
+      const approvalResult = await readJsonResponse(approvalResponse);
+
+      if (!approvalResponse.ok || !approvalResult.validation?.pass) {
+        setGovernanceMessage(
+          `Section approval blocked: ${(approvalResult.validation?.reasons ?? [approvalResult.error ?? "Gate failed."]).join(" ")}`,
+        );
+        return;
+      }
+
+      const approvedSection = approvalResult.section as
+        | { id: string; status: SectionStatus; sync?: SectionSyncMetadata }
+        | undefined;
+      if (approvedSection?.sync) {
+        setSectionSyncStatuses((current) => ({
+          ...current,
+          [currentDocument.id]: {
+            ...current[currentDocument.id],
+            [selectedSection.id]: approvedSection.sync ?? { syncStatus: "not posted" },
+          },
+        }));
+      }
+      void refreshWorkbenchMetadata().catch(() => undefined);
+    }
+
+    setSectionStatuses((current) => ({
+      ...current,
+      [currentDocument.id]: {
+        ...current[currentDocument.id],
+        [selectedSection.id]: status,
+      },
+    }));
+    setGovernanceMessage(status === "Approved" ? "Approval recorded and section marked approved." : "");
+
+    if (status !== "Approved") {
+      void fetch(`/api/documents/${currentDocument.id}/sections/${selectedSection.id}/status`, {
+        body: JSON.stringify({ actorRole: currentRole, status }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      })
+        .then(() => refreshWorkbenchMetadata())
+        .catch(() => {
+          setGovernanceMessage("Section status changed locally, but backend persistence failed.");
+        });
+    }
+  };
+
+  const updateSectionParagraph = (sectionId: string, paragraphIndex: number, value: string) => {
+    const nextBody =
+      sectionBodies[currentDocument.id]?.[sectionId] ??
+      currentDocument.sections.find((section) => section.id === sectionId)?.body ??
+      [];
+    const persistedBody = [...nextBody];
+    persistedBody[paragraphIndex] = value;
+
+    setSectionBodies((current) => {
+      const currentSectionBody =
+        current[currentDocument.id]?.[sectionId] ??
+        currentDocument.sections.find((section) => section.id === sectionId)?.body ??
+        [];
+      const nextSectionBody = [...currentSectionBody];
+      nextSectionBody[paragraphIndex] = value;
+
+      return {
+        ...current,
+        [currentDocument.id]: {
+          ...current[currentDocument.id],
+          [sectionId]: nextSectionBody,
+        },
+      };
+    });
+
+    void fetch(`/api/documents/${currentDocument.id}/sections/${sectionId}`, {
+      body: JSON.stringify({ actorRole: currentRole, body: persistedBody }),
+      headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+    })
+      .then(() => refreshWorkbenchMetadata())
+      .catch(() => {
+        setGovernanceMessage("Section text changed locally, but backend persistence failed.");
+      });
+  };
+
+  const buildAdoSnapshot = () => {
+    const documents = Object.entries(documentsByStageState).flatMap(([stageKey, documentsForStage]) =>
+      documentsForStage.map((document) => ({
+        approver: document.approver,
+        comments: document.comments,
+        gate: document.gate,
+        id: document.id,
+        owner: document.owner,
+        qualityChecks: document.qualityChecks,
+        sections: document.sections.map((section) => ({
+          badges: section.badges,
+          body: sectionBodies[document.id]?.[section.id] ?? section.body,
+          id: section.id,
+          status: sectionStatuses[document.id]?.[section.id] ?? section.status,
+          title: section.title,
+          visuals: sectionVisuals[document.id]?.[section.id] ?? section.visuals ?? [],
+        })),
+        stageKey,
+        summary: document.summary,
+        title: document.title,
+        traceability: document.traceability,
+        type: document.type,
+      })),
+    );
+
+    return {
+      apiContracts: [
+        {
+          acceptanceCriteria:
+            "Default 200, 201, 400, and 401 fixtures must pass against preprod and prod curls.",
+          linkedRequirement: "FR-002 / UC-002 Buy bundle",
+          method: "POST",
+          name: "Customer Order API",
+          parityStatus: "mismatch requires risk acceptance if not resolved",
+          path: "/customerOrders",
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+      organizationUrl: adoOrganizationUrl,
+      projectId: backendProjectId,
+      projectReference: adoProjectReference,
+      publishMode: "draft-and-approved",
+      stages: stages.map((stage) => ({
+        gate: stage.gate,
+        key: stage.key,
+        owner: stage.owner,
+        title: stage.title,
+      })),
+      documents,
+    };
+  };
+
+  const postAdo = async (endpoint: string, payload: Record<string, unknown>) => {
+    const response = await fetch(endpoint, {
+      body: JSON.stringify(payload),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+
+    if (!response.ok) {
+      const blockers = Array.isArray(result.blockers) ? ` ${result.blockers.join(" ")}` : "";
+      throw new Error(`${result.error ?? "Azure DevOps request failed."}${blockers}`);
+    }
+
+    return result;
+  };
+
+  const runAdoAction = async (
+    action: string,
+    task: () => Promise<void>,
+  ) => {
+    setAdoBusyAction(action);
+    setAdoMessage("Working with Azure DevOps...");
+
+    try {
+      await task();
+    } catch (error) {
+      setAdoStatus("error");
+      setAdoMessage(error instanceof Error ? error.message : "Azure DevOps action failed.");
+    } finally {
+      setAdoBusyAction("");
+    }
+  };
+
+  const searchAdoProjectsFromSwitcher = async () => {
+    if (!adoOrganizationUrl.trim()) {
+      setAdoProjectSearchMessage("Enter an Azure DevOps organization URL before searching.");
+      return;
+    }
+
+    setProjectBusyAction("ado-search");
+    setAdoProjectSearchMessage("");
+
+    try {
+      const result = await postAdo("/api/ado/projects/search", {
+        limit: 25,
+        organizationUrl: adoOrganizationUrl,
+        query: adoProjectSearchQuery,
+      });
+      const projects = (result.projects ?? []) as AdoProjectSearchResult[];
+      setAdoProjectSearchResults(projects);
+      setAdoProjectSearchMessage(
+        projects.length
+          ? `Found ${projects.length} ADO project${projects.length === 1 ? "" : "s"}.`
+          : "No ADO projects matched that search.",
+      );
+    } catch (error) {
+      setAdoProjectSearchResults([]);
+      setAdoProjectSearchMessage(error instanceof Error ? error.message : "ADO project search failed.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
+  const pullAdoProjectFromSwitcher = async (project: AdoProjectSearchResult) => {
+    const projectReference = project.name || project.id;
+
+    if (!projectReference) {
+      setAdoProjectSearchMessage("Selected ADO project does not include a usable name or id.");
+      return;
+    }
+
+    setProjectBusyAction(`ado-pull:${project.id ?? project.name}`);
+    setProjectMessage("");
+
+    try {
+      const result = await postAdo("/api/ado/projects/pull", {
+        organizationUrl: adoOrganizationUrl,
+        projectId: project.id,
+        projectReference,
+      });
+      const projectId = String(result.projectId ?? result.project?.id ?? "");
+      const importedDrafts = (result.importedDrafts ?? []) as AdoImportedDraft[];
+      const message = importedDrafts.length
+        ? `Pulled ${projectReference}; ${importedDrafts.length} wiki draft${importedDrafts.length === 1 ? "" : "s"} ready for review.`
+        : `Pulled ${projectReference}; no configured wiki pages were found.`;
+      const pulledProject = (result.project ?? result.workbench?.project) as LocalProject | undefined;
+
+      if (pulledProject) {
+        setCurrentProject(pulledProject);
+        setLocalProjects((current) => {
+          const remaining = current.filter((item) => item.id !== pulledProject.id);
+          return [pulledProject, ...remaining].sort((left, right) =>
+            String(right.updated_at ?? right.created_at ?? "").localeCompare(String(left.updated_at ?? left.created_at ?? "")),
+          );
+        });
+        setAdoOrganizationUrl(String(pulledProject.ado_org_url ?? adoOrganizationUrl));
+        setAdoProjectReference(String(pulledProject.ado_project_reference ?? pulledProject.ado_project_name ?? projectReference));
+      } else {
+        setAdoProjectReference(projectReference);
+      }
+
+      setAdoImportedDrafts(importedDrafts);
+      setAdoRemoteRefs(normalizeRemoteRefs(result.remoteRefs as AdoRemoteRefs | undefined, result.project));
+      setAdoStatus("synced");
+      setAdoMessage(message);
+      setProjectMessage(message);
+      setAdoProjectSearchMessage(message);
+      setAdoPanelOpen(true);
+      setProjectSwitcherOpen(false);
+
+      if (projectId && projectId !== backendProjectId) {
+        setPendingPulledAdoImport({ importedDrafts, message, projectId });
+        setActiveProjectId(projectId);
+        setBackendProjectId(projectId);
+        writeStoredPreference(uiPreferenceKeys.activeProjectId, projectId);
+      } else {
+        setPendingPulledAdoImport(undefined);
+      }
+
+      void loadLocalProjects();
+    } catch (error) {
+      setProjectMessage(error instanceof Error ? error.message : "Could not pull ADO project.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
+  const mergeAdoRemoteRefs = (incoming?: AdoRemoteRefs) => {
+    if (!incoming) {
+      return;
+    }
+
+    setAdoRemoteRefs((current) => ({
+      bugs: mergeRemoteRefLists(current.bugs, incoming.bugs),
+      project: incoming.project ?? current.project,
+      sectionPublish: incoming.sectionPublish ?? current.sectionPublish,
+      testCases: mergeRemoteRefLists(current.testCases, incoming.testCases),
+      testPlans: mergeRemoteRefLists(current.testPlans, incoming.testPlans),
+      testRuns: mergeRemoteRefLists(current.testRuns, incoming.testRuns),
+      testSuites: mergeRemoteRefLists(current.testSuites, incoming.testSuites),
+      visualAttachments: mergeRemoteRefLists(current.visualAttachments, incoming.visualAttachments),
+      wiki: incoming.wiki ?? current.wiki,
+      wikiPages: mergeRemoteRefLists(current.wikiPages, incoming.wikiPages),
+      workItems: mergeRemoteRefLists(current.workItems, incoming.workItems),
+    }));
+  };
+
+  const resolveAdoProject = () =>
+    runAdoAction("resolve", async () => {
+      const result = await postAdo("/api/ado/projects/resolve", {
+        organizationUrl: adoOrganizationUrl,
+        projectId: backendProjectId,
+        projectReference: adoProjectReference,
+      });
+
+      if (result.status === "missing") {
+        setAdoStatus("unlinked");
+        setAdoMessage("Project was not found in ADO. Preview creation before creating it.");
+        return;
+      }
+
+      mergeAdoRemoteRefs(result.remoteRefs as AdoRemoteRefs | undefined);
+      setAdoStatus("linked existing");
+      setAdoMessage(`Linked to existing ADO project: ${result.project?.name ?? adoProjectReference}.`);
+    });
+
+  const previewAdoProjectCreate = () =>
+    runAdoAction("preview", async () => {
+      const result = await postAdo("/api/ado/projects/create-preview", {
+        organizationUrl: adoOrganizationUrl,
+        processName: "Agile",
+        projectId: backendProjectId,
+        projectReference: adoProjectReference,
+      });
+
+      setAdoPreview(result as AdoPreview);
+      setAdoStatus("create-ready");
+      setAdoMessage("Create preview is ready. Creation still requires confirmation and server ADO_PAT.");
+    });
+
+  const createAdoProjectFromPreview = () =>
+    runAdoAction("create", async () => {
+      if (!window.confirm(`Create Azure DevOps project "${adoProjectReference}" using the Agile process?`)) {
+        setAdoMessage("Project creation cancelled.");
+        return;
+      }
+
+      setAdoStatus("creating");
+      const result = await postAdo("/api/ado/projects/create", {
+        organizationUrl: adoOrganizationUrl,
+        processName: "Agile",
+        projectId: backendProjectId,
+        projectReference: adoProjectReference,
+      });
+
+      setAdoStatus("linked existing");
+      mergeAdoRemoteRefs(result.remoteRefs as AdoRemoteRefs | undefined);
+      setAdoMessage(`Created and linked ADO project: ${result.project?.name ?? adoProjectReference}.`);
+    });
+
+  const importFromAdo = () =>
+    runAdoAction("import", async () => {
+      const result = await postAdo("/api/ado/wiki/pull", {
+        organizationUrl: adoOrganizationUrl,
+        projectId: backendProjectId,
+        projectReference: adoProjectReference,
+      });
+      const importedDrafts = (result.importedDrafts ?? []) as AdoImportedDraft[];
+
+      setAdoImportedDrafts(importedDrafts);
+      mergeAdoRemoteRefs(result.remoteRefs as AdoRemoteRefs | undefined);
+      setAdoStatus("synced");
+      setAdoMessage(
+        importedDrafts.length
+          ? `Imported ${importedDrafts.length} wiki page draft${importedDrafts.length === 1 ? "" : "s"} from ADO.`
+          : "No configured wiki pages were found in ADO.",
+      );
+    });
+
+  const publishToAdo = () =>
+    runAdoAction("publish", async () => {
+      const result = await postAdo("/api/ado/sync/publish-all", {
+        organizationUrl: adoOrganizationUrl,
+        projectId: backendProjectId,
+        projectReference: adoProjectReference,
+        publishMode: "draft-and-approved",
+        snapshot: buildAdoSnapshot(),
+      });
+
+      setAdoPublishResult(result as AdoPublishResult);
+      mergeAdoRemoteRefs((result as AdoPublishResult).remoteRefs);
+      setAdoStatus("synced");
+      setAdoMessage("Published wiki pages and Agile board work items to ADO.");
+    });
+
+  const postSelectedSectionToAdo = async () => {
+    setGovernanceMessage("");
+    setSectionSyncStatuses((current) => ({
+      ...current,
+      [currentDocument.id]: {
+        ...current[currentDocument.id],
+        [selectedSection.id]: {
+          ...(current[currentDocument.id]?.[selectedSection.id] ?? { syncStatus: "not posted" }),
+          syncStatus: "not posted",
+        },
+      },
+    }));
+
+    try {
+      const response = await fetch("/api/ado/wiki/push-section", {
+        body: JSON.stringify({
+          documentId: currentDocument.id,
+          organizationUrl: adoOrganizationUrl,
+          projectId: backendProjectId,
+          projectReference: adoProjectReference,
+          sectionId: selectedSection.id,
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse(response);
+
+      if (!response.ok) {
+        const blockers = Array.isArray(result.blockers) ? ` ${result.blockers.join(" ")}` : "";
+        throw new Error(`${result.error ?? "Section publish failed."}${blockers}`);
+      }
+
+      const sync = result.sync as SectionSyncMetadata;
+      mergeAdoRemoteRefs(result.remoteRefs as AdoRemoteRefs | undefined);
+      setSectionSyncStatuses((current) => ({
+        ...current,
+        [currentDocument.id]: {
+          ...current[currentDocument.id],
+          [selectedSection.id]: sync,
+        },
+      }));
+      if (result.section && typeof result.section === "object" && Array.isArray((result.section as Section).visuals)) {
+        setSectionVisuals((current) => ({
+          ...current,
+          [currentDocument.id]: {
+            ...current[currentDocument.id],
+            [selectedSection.id]: ((result.section as Section).visuals ?? []).map((visual: SectionVisual) => ({
+              ...visual,
+              adoSyncStatus: visual.adoAttachmentPath || visual.adoAttachmentUrl ? "posted" : visual.adoSyncStatus ?? "not posted",
+            })),
+          },
+        }));
+      }
+      setAdoStatus("synced");
+      setAdoMessage(`Posted ${selectedSection.title} to ${result.pagePath}.`);
+      setGovernanceMessage(`Section posted to ADO: ${selectedSection.title}.`);
+      void refreshWorkbenchMetadata().catch(() => undefined);
+    } catch (error) {
+      setSectionSyncStatuses((current) => ({
+        ...current,
+        [currentDocument.id]: {
+          ...current[currentDocument.id],
+          [selectedSection.id]: {
+            ...(current[currentDocument.id]?.[selectedSection.id] ?? { syncStatus: "not posted" }),
+            syncStatus: "post failed",
+          },
+        },
+      }));
+      setGovernanceMessage(error instanceof Error ? error.message : "Section publish failed.");
+    }
+  };
+
+  const applyImportedDraft = (draft: AdoImportedDraft) => {
+    const document = Object.values(documentsByStageState)
+      .flat()
+      .find((item) => item.id === draft.documentId || logicalArtifactId(item.id) === draft.documentId);
+
+    if (!document) {
+      setAdoStatus("sync conflict");
+      setAdoMessage(`Imported page ${draft.pagePath} does not map to a local document.`);
+      return;
+    }
+
+    setSectionBodies((current) => {
+      const nextDocumentBodies = { ...current[document.id] };
+
+      for (const importedSection of draft.sections) {
+        const matchingSection = document.sections.find(
+          (section) => section.title.toLowerCase() === importedSection.title.toLowerCase(),
+        );
+
+        if (matchingSection) {
+          nextDocumentBodies[matchingSection.id] = importedSection.body;
+        }
+      }
+
+      if (!draft.sections.length) {
+        nextDocumentBodies[document.sections[0].id] = [draft.content ?? "Imported page was empty."];
+      }
+
+      return {
+        ...current,
+        [document.id]: nextDocumentBodies,
+      };
+    });
+
+    setSectionStatuses((current) => {
+      const nextDocumentStatuses = { ...current[document.id] };
+
+      for (const importedSection of draft.sections) {
+        const matchingSection = document.sections.find(
+          (section) => section.title.toLowerCase() === importedSection.title.toLowerCase(),
+        );
+
+        if (matchingSection) {
+          nextDocumentStatuses[matchingSection.id] = "Draft";
+        }
+      }
+
+      return {
+        ...current,
+        [document.id]: nextDocumentStatuses,
+      };
+    });
+
+    setAdoStatus("synced");
+    setAdoMessage(`Applied imported ADO draft from ${draft.pagePath}.`);
+  };
+
+  const applyProposedAction = async (action: ProposedAction) => {
+    const response = await fetch(`/api/chat/actions/${action.id}/apply`, {
+      body: JSON.stringify({
+        actorRole: currentRole,
+        documentId: action.payload.documentId ?? currentDocument.id,
+        sectionId: action.payload.sectionId ?? selectedSection.id,
+      }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+
+    if (!response.ok) {
+      const blockers = Array.isArray(result.blockers) ? ` ${result.blockers.join(" ")}` : "";
+      setGovernanceMessage(`${result.error ?? "Could not apply proposed action."}${blockers}`);
+      return;
+    }
+
+    if (result.updatedSection) {
+      const updated = result.updatedSection as {
+        body: string[];
+        documentId: string;
+        id: string;
+        status: SectionStatus;
+      };
+      setSectionBodies((current) => ({
+        ...current,
+        [updated.documentId]: {
+          ...current[updated.documentId],
+          [updated.id]: updated.body,
+        },
+      }));
+      setSectionStatuses((current) => ({
+        ...current,
+        [updated.documentId]: {
+          ...current[updated.documentId],
+          [updated.id]: updated.status,
+        },
+      }));
+    }
+
+    const updatedVisuals = (result.updatedVisuals ?? []) as SectionVisual[];
+    if (updatedVisuals.length) {
+      setSectionVisuals((current) => {
+        const next = { ...current };
+        for (const visual of updatedVisuals) {
+          const documentVisuals = next[visual.documentId] ?? {};
+          const sectionVisualsForSection = documentVisuals[visual.sectionId] ?? [];
+          next[visual.documentId] = {
+            ...documentVisuals,
+            [visual.sectionId]: [
+              ...sectionVisualsForSection.filter((item) => item.id !== visual.id),
+              visual,
+            ],
+          };
+        }
+        return next;
+      });
+    }
+
+    if (result.updatedQa) {
+      window.dispatchEvent(new CustomEvent("qa-workbench-refresh", { detail: result.updatedQa }));
+    }
+
+    const appliedAction = (result.action ?? { ...action, status: "applied" }) as ProposedAction;
+    setGovernedActions((current) => upsertGovernedAction(current.length ? current : pendingActions, appliedAction));
+    setPendingActions((current) => current.filter((item) => item.id !== action.id));
+    setGovernanceMessage(`Applied proposal: ${action.title}`);
+    void refreshWorkbenchMetadata().catch(() => undefined);
+  };
+
+  const triageWebhookCommentAction = async (action: ProposedAction) => {
+    setTriagingActionIds((current) => new Set(current).add(action.id));
+    const response = await fetch(`/api/chat/actions/${action.id}/triage-comment`, {
+      body: JSON.stringify({ actorRole: currentRole }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse<{ action?: ProposedAction; error?: string; generatedAction?: ProposedAction }>(response);
+
+    setTriagingActionIds((current) => {
+      const next = new Set(current);
+      next.delete(action.id);
+      return next;
+    });
+
+    if (!response.ok || !result.generatedAction) {
+      setGovernanceMessage(result.error ?? "Could not triage webhook comment.");
+      return;
+    }
+
+    setPendingActions((current) => [
+      result.generatedAction as ProposedAction,
+      ...current.filter((item) => item.id !== action.id && item.id !== result.generatedAction?.id),
+    ]);
+    if (result.action) {
+      setGovernedActions((current) =>
+        upsertGovernedAction(
+          upsertGovernedAction(current.length ? current : pendingActions, result.generatedAction as ProposedAction),
+          result.action as ProposedAction,
+        ),
+      );
+    } else {
+      setGovernedActions((current) =>
+        upsertGovernedAction(current.length ? current : pendingActions, result.generatedAction as ProposedAction),
+      );
+    }
+    openActionTarget(result.generatedAction as ProposedAction, { focusRail: true });
+    setGovernanceMessage(`Agent drafted proposal from comment: ${result.generatedAction.title}`);
+    void refreshWorkbenchMetadata().catch(() => undefined);
+  };
+
+  const renderSectionVisualBlock = async (visual: SectionVisual) => {
+    const response = await fetch(`/api/section-visuals/${visual.id}/render`, {
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+
+    if (!response.ok) {
+      setGovernanceMessage(result.error ?? "Could not render visual.");
+      return;
+    }
+
+    const updated = result.visual as SectionVisual;
+    setSectionVisuals((current) => ({
+      ...current,
+      [updated.documentId]: {
+        ...current[updated.documentId],
+        [updated.sectionId]: [
+          ...(current[updated.documentId]?.[updated.sectionId] ?? []).filter((item) => item.id !== updated.id),
+          updated,
+        ],
+      },
+    }));
+    setGovernanceMessage(
+      updated.renderStatus === "rendered"
+        ? `Rendered visual: ${updated.title}.`
+        : "PlantUML render is still required. Configure PLANTUML_SERVER_URL to render this visual.",
+    );
+  };
+
+  const rejectProposedAction = async (action: ProposedAction) => {
+    const response = await fetch(`/api/chat/actions/${action.id}/reject`, {
+      body: JSON.stringify({ actorRole: currentRole }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+
+    const result = await readJsonResponse<{ action?: ProposedAction; error?: string }>(response);
+    if (!response.ok) {
+      setGovernanceMessage(result.error ?? "Could not reject proposed action.");
+      return;
+    }
+
+    setGovernedActions((current) =>
+      upsertGovernedAction(current.length ? current : pendingActions, result.action ?? { ...action, status: "rejected" }),
+    );
+    setPendingActions((current) => current.filter((item) => item.id !== action.id));
+    setGovernanceMessage(`Rejected proposal: ${action.title}`);
+  };
+
+  const runCommand = (command: CommandAction) => {
+    command.run();
+    setCommandPaletteOpen(false);
+    setCommandQuery("");
+  };
+
+  const navigateToDocument = (stage: StageKey, documentId: string) => {
+    const document = documentsByStageState[stage].find((item) => logicalArtifactId(item.id) === documentId || item.id === documentId);
+    if (!document) {
+      return;
+    }
+    setActiveStage(stage);
+    setActiveDocumentId(document.id);
+    setSelectedSectionId(document.sections[0]?.id ?? selectedSection.id);
+  };
+
+  const openActionTarget = (action: ProposedAction, options: { focusRail?: boolean } = {}) => {
+    const documentId = getActionDocumentId(action);
+    const sectionId = getActionSectionId(action);
+    if (!documentId) {
+      if (options.focusRail) {
+        setRightRailCollapsed(false);
+        setActiveRailTab("Actions");
+      }
+      return;
+    }
+
+    for (const stage of stages) {
+      const document = documentsByStageState[stage.key].find(
+        (item) => item.id === documentId || logicalArtifactId(item.id) === documentId,
+      );
+      if (document) {
+        setActiveStage(stage.key);
+        setActiveDocumentId(document.id);
+        if (sectionId) {
+          const section = document.sections.find(
+            (item) => item.id === sectionId || logicalArtifactId(item.id) === sectionId,
+          );
+          setSelectedSectionId(section?.id ?? document.sections[0]?.id ?? selectedSection.id);
+        } else {
+          setSelectedSectionId(document.sections[0]?.id ?? selectedSection.id);
+        }
+        break;
+      }
+    }
+
+    if (options.focusRail) {
+      setRightRailCollapsed(false);
+      setActiveRailTab("Actions");
+    }
+  };
+
+  const commandActions: CommandAction[] = [
+    {
+      description: `Create or refine text for ${selectedSection.title}.`,
+      id: "draft-section",
+      label: `Draft selected section`,
+      run: () => addPrompt(`Draft the ${selectedSection.title} section using the current stage context.`),
+    },
+    {
+      description: "Ask for the current pending proposal to be revised before Apply.",
+      id: "edit-proposal",
+      label: "Edit pending proposal",
+      run: () => setDraftMessage(`Update the pending draft for ${selectedSection.title}: `),
+    },
+    {
+      description: "Add more material to the current pending proposal before Apply.",
+      id: "append-proposal",
+      label: "Append to pending proposal",
+      run: () => setDraftMessage(`Append to the pending draft for ${selectedSection.title}: `),
+    },
+    {
+      description: "Suggest eTOM process and SID information model mappings.",
+      id: "map-etom-sid",
+      label: "Map eTOM and SID",
+      run: () => addPrompt("Suggest eTOM process and SID information mappings for the selected section."),
+    },
+    {
+      description: "Open the API Contract workbench for parity and curl test evidence.",
+      id: "open-api-contracts",
+      label: "Open API contracts",
+      run: () => navigateToDocument("business", "api-contracts"),
+    },
+    {
+      description: "Open QA coverage, BDD, runs, evidence, and defects.",
+      id: "open-qa",
+      label: "Open QA workbench",
+      run: () => navigateToDocument("quality", "qa-assurance"),
+    },
+    {
+      description: "Approve the current section if section-level checks pass.",
+      id: "approve-section",
+      label: "Approve selected section",
+      run: () => void updateSelectedStatus("Approved"),
+    },
+    {
+      description: "Publish only the approved selected section to the ADO wiki page.",
+      id: "post-section-ado",
+      label: "Post section to ADO",
+      run: () => void postSelectedSectionToAdo(),
+    },
+    {
+      description: "Hide secondary panels for document or QA focused work.",
+      id: "toggle-focus",
+      label: focusMode ? "Exit focus mode" : "Enter focus mode",
+      run: () => setFocusMode((current) => !current),
+    },
+  ];
+  const filteredCommandActions = commandActions.filter((command) => {
+    const query = commandQuery.trim().toLowerCase();
+    if (!query) {
+      return true;
+    }
+    return `${command.label} ${command.description}`.toLowerCase().includes(query);
+  });
+  const nextActionPrompts = buildNextActions(activeStage, currentDocument.type, selectedSection.title).slice(0, 3);
+  const railCounts: Record<RailTab, number> = {
+    ADO: selectedSectionRemoteRefs.length,
+    Actions: actionHistory.length,
+    Activity: currentDocument.comments.length + selectedSectionVersions.length,
+    Gate: currentDocument.qualityChecks.length,
+    References: contextualReferences.length,
+    Traceability: traceabilityMap.links.length + traceabilityMap.blockers.length,
+  };
+
+  const StageIcon = activeStageConfig.icon;
+  const DocumentIcon = currentDocument.icon;
+  const ThemeIcon = theme === "dark" ? Sun : Moon;
+
+  return (
+    <main className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={theme}>
+      <header className="topbar">
+        <div className="brand-block">
+          <div className="brand-mark">
+            <span>MTN</span>
+          </div>
+          <div>
+            <p className="eyebrow">Software Solutions</p>
+            <h1>Requirements-to-Architecture Control Room</h1>
+          </div>
+        </div>
+
+        <div className="topbar-controls">
+          <nav className="stage-tabs" aria-label="Workflow stages">
+            {stages.map((stage) => {
+              const Icon = stage.icon;
+              const isActive = activeStage === stage.key;
+              return (
+                <button
+                  key={stage.key}
+                  className={`stage-tab ${isActive ? "active" : ""}`}
+                  onClick={() => setActiveStage(stage.key)}
+                  type="button"
+                >
+                  <Icon size={18} aria-hidden="true" />
+                  <span>
+                    <strong>{stage.eyebrow}</strong>
+                    {stage.title}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <ProjectContextControl
+            activeProjectId={backendProjectId}
+            adoOrganizationUrl={adoOrganizationUrl}
+            adoProjectSearchMessage={adoProjectSearchMessage}
+            adoProjectSearchQuery={adoProjectSearchQuery}
+            adoProjectSearchResults={adoProjectSearchResults}
+            busyAction={projectBusyAction}
+            currentProject={currentProject}
+            isOpen={projectSwitcherOpen}
+            message={projectMessage}
+            newProjectName={newProjectName}
+            onCreateProject={createLocalProject}
+            onAdoOrganizationUrlChange={setAdoOrganizationUrl}
+            onAdoProjectSearchQueryChange={setAdoProjectSearchQuery}
+            onNewProjectNameChange={setNewProjectName}
+            onPullAdoProject={pullAdoProjectFromSwitcher}
+            onRenameProject={renameCurrentProject}
+            onSearchAdoProjects={searchAdoProjectsFromSwitcher}
+            onSwitchProject={switchLocalProject}
+            onToggleOpen={() => setProjectSwitcherOpen((current) => !current)}
+            projects={localProjects}
+          />
+
+          <div className="utility-actions">
+            <button
+              className="utility-button"
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              title="Open command launcher"
+              aria-label="Open command launcher"
+            >
+              <Settings2 size={17} aria-hidden="true" />
+              Command
+            </button>
+            <button
+              className={`utility-button ${focusMode ? "active" : ""}`}
+              type="button"
+              onClick={() => setFocusMode((current) => !current)}
+              aria-pressed={focusMode}
+            >
+              <Columns3 size={17} aria-hidden="true" />
+              {focusMode ? "Exit focus" : "Focus"}
+            </button>
+            <button
+              className="theme-toggle"
+              type="button"
+              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            >
+              <ThemeIcon size={18} aria-hidden="true" />
+              {theme === "dark" ? "Light" : "Dark"}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {!focusMode && (
+        <section className={`readiness-strip ${readinessOpen ? "" : "collapsed"}`} aria-label="Functional readiness needs">
+          <button
+            className="collapse-toggle"
+            type="button"
+            onClick={() => setReadinessOpen((current) => !current)}
+            aria-expanded={readinessOpen}
+          >
+            <PlugZap size={18} aria-hidden="true" />
+            <span>
+              <span className="mini-label">Readiness</span>
+              <strong>
+                {readinessOpen
+                  ? "Core product inputs and platform services"
+                  : `${functionalNeeds.length} platform dependency groups`}
+              </strong>
+            </span>
+            <span>{readinessOpen ? "Hide" : "Show"}</span>
+          </button>
+          {readinessOpen && (
+            <div className="readiness-items">
+              {functionalNeeds.map((need) => (
+                <details key={need.title}>
+                  <summary>{need.title}</summary>
+                  <p>{need.detail}</p>
+                </details>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {!focusMode && (
+        <AdoProjectPanel
+          busyAction={adoBusyAction}
+          importedDrafts={adoImportedDrafts}
+          isOpen={adoPanelOpen}
+          message={adoMessage}
+          onApplyImportedDraft={applyImportedDraft}
+          onCreateProject={createAdoProjectFromPreview}
+          onImport={importFromAdo}
+          onOrganizationUrlChange={setAdoOrganizationUrl}
+          onPreviewCreate={previewAdoProjectCreate}
+          onProjectReferenceChange={setAdoProjectReference}
+          onPublish={publishToAdo}
+          onResolve={resolveAdoProject}
+          onToggleOpen={() => setAdoPanelOpen((current) => !current)}
+          organizationUrl={adoOrganizationUrl}
+          preview={adoPreview}
+          projectReference={adoProjectReference}
+          publishResult={adoPublishResult}
+          remoteRefs={adoRemoteRefs}
+          status={adoStatus}
+        />
+      )}
+
+      <section className="current-task-bar" aria-label="Current task">
+        <div className="task-summary">
+          <span className="mini-label">Current task</span>
+          <strong>
+            {activeStage === "standards"
+              ? `Global Standards · applies to all projects / ${currentDocument.type} / ${selectedSection.title}`
+              : `Project: ${currentProject?.name ?? "Workbench Project"} · ${activeStageConfig.title} / ${currentDocument.type} / ${selectedSection.title}`}
+          </strong>
+          <span>
+            Gate: {activeStageConfig.gate} · Status: {currentStatus} · {completion}% reviewed
+          </span>
+        </div>
+        <div className="task-role">
+          <label>
+            <span className="mini-label">Role</span>
+            <select
+              aria-label="Current role"
+              value={currentRole}
+              onChange={(event) => updateCurrentRole(event.target.value)}
+            >
+              <option>Admin</option>
+              <option>Business Owner</option>
+              <option>Functional Analyst</option>
+              <option>Architect</option>
+              <option>Quality Engineer</option>
+              <option>QA Lead</option>
+              <option>Business Lead</option>
+              <option>FA Lead</option>
+              <option>Architecture Lead</option>
+            </select>
+          </label>
+        </div>
+        <div className="quality-meter task-meter">
+          <span className="mini-label">Ready</span>
+          <strong>{completion}%</strong>
+          <div className="meter-track" aria-hidden="true">
+            <div className="meter-fill" style={{ width: `${completion}%` }} />
+          </div>
+        </div>
+        <div className="task-controls" aria-label="Workspace view controls">
+          <button
+            type="button"
+            onClick={() => setLeftPanelCollapsed((current) => !current)}
+            aria-expanded={!leftPanelCollapsed}
+          >
+            {leftPanelCollapsed ? "Show agent" : "Hide agent"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightRailCollapsed((current) => !current)}
+            aria-expanded={!rightRailCollapsed}
+          >
+            {rightRailCollapsed ? "Show rail" : "Hide rail"}
+          </button>
+          <details className="layout-menu">
+            <summary>Layout</summary>
+            <label>
+              Agent width
+              <input
+                type="range"
+                min="300"
+                max="520"
+                value={leftPanelWidth}
+                onChange={(event) => setLeftPanelWidth(Number(event.target.value))}
+              />
+            </label>
+            <label>
+              Right rail width
+              <input
+                type="range"
+                min="210"
+                max="360"
+                value={rightPanelWidth}
+                onChange={(event) => setRightPanelWidth(Number(event.target.value))}
+              />
+            </label>
+          </details>
+        </div>
+      </section>
+
+      <div
+        className={`workbench-grid ${leftPanelCollapsed || focusMode ? "agent-collapsed" : ""}`}
+        style={
+          {
+            "--agent-panel-width": `${leftPanelWidth}px`,
+            "--governance-rail-width": `${rightPanelWidth}px`,
+          } as CSSProperties
+        }
+      >
+        {!leftPanelCollapsed && !focusMode && (
+        <aside className="agent-panel" aria-label="Chat and agent workspace">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">{activeStageConfig.eyebrow}</p>
+              <h2>
+                <StageIcon size={20} aria-hidden="true" />
+                Agent Workspace
+              </h2>
+            </div>
+            <span className="role-badge">{activeStageConfig.owner}</span>
+          </div>
+
+          <div className="role-summary">
+            <Sparkles size={18} aria-hidden="true" />
+            <p>{activeStageConfig.assistantRole}</p>
+          </div>
+
+          <div className="focus-list" aria-label="Stage focus areas">
+            {activeStageConfig.focus.map((item) => (
+              <span key={item}>{item}</span>
+            ))}
+          </div>
+
+          <div className="next-actions-panel">
+            <div className="section-title">
+              <Route size={16} aria-hidden="true" />
+              Next Actions
+            </div>
+            <div className="next-action-list">
+              {nextActionPrompts.map((action) => (
+                <button key={action} type="button" onClick={() => addPrompt(action)}>
+                  {action}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="chat-stream" aria-label="Conversation">
+            {messages.map((message) => (
+              <div key={message.id} className={`message ${message.role}`}>
+                <span className="message-role">
+                  {message.role === "assistant" ? "Assistant" : "You"}
+                  {message.role === "assistant" && message.source ? (
+                    <span
+                      className={`assistant-source-badge ${message.source}`}
+                      title={
+                        message.source === "model"
+                          ? "Generated by the AI model"
+                          : "Generated by the deterministic template fallback (AI was unavailable or not configured)"
+                      }
+                    >
+                      {message.source === "model" ? "AI" : "Template"}
+                    </span>
+                  ) : null}
+                </span>
+                <p>{message.text}</p>
+                {message.attachments?.length ? (
+                  <div className="message-attachments" aria-label="Message attachments">
+                    {message.attachments.map((attachment) => (
+                      <span key={attachment}>
+                        <FileText size={13} aria-hidden="true" />
+                        {attachment}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+
+          <details className="agent-disclosure">
+            <summary>
+              <MessageSquareText size={16} aria-hidden="true" />
+              Guided questions
+            </summary>
+            <div className="prompt-bank">
+              {activeStageConfig.questions.map((question) => (
+                <button key={question} type="button" onClick={() => addPrompt(question)}>
+                  {question}
+                </button>
+              ))}
+            </div>
+          </details>
+
+          {activeStage === "business" && (
+            <details className="agent-disclosure">
+              <summary>
+                <Link2 size={16} aria-hidden="true" />
+                eTOM / SID Recommendations
+              </summary>
+              <div className="mapping-panel">
+                {etomSidRows.map((row) => (
+                  <div className="mapping-row" key={row.requirement}>
+                    <strong>{row.requirement}</strong>
+                    <span>{row.etom}</span>
+                    <em>{row.sid}</em>
+                    <small>{row.owner}</small>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+
+        </aside>
+        )}
+
+        <section className="document-workspace" aria-label="Live document generator">
+          <div className="document-topline">
+            <div className="document-title">
+              <DocumentIcon size={22} aria-hidden="true" />
+              <div>
+                <p className="eyebrow">Live Document Generator</p>
+                <h2>{currentDocument.title}</h2>
+              </div>
+            </div>
+
+            <div className="document-actions" aria-label="Document actions">
+              {stageDocuments.map((document) => {
+                const Icon = document.icon;
+                return (
+                  <button
+                    key={document.id}
+                    className={document.id === currentDocument.id ? "active" : ""}
+                    onClick={() => setActiveDocumentId(document.id)}
+                    type="button"
+                    title={`Open ${document.title}`}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {document.type}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="document-meta">
+            <p>{currentDocument.summary}</p>
+            <div>
+              <span>Owner: {currentDocument.owner}</span>
+              <span>Approver: {currentDocument.approver}</span>
+              <span>Gate: {currentDocument.gate}</span>
+            </div>
+          </div>
+
+          {currentDocument.id === "api-contracts" ? (
+            <ApiContractWorkbench projectId={backendProjectId} />
+          ) : currentDocument.id === "qa-assurance" ? (
+            <QaWorkbench
+              onMessage={setGovernanceMessage}
+              onRemoteRefs={mergeAdoRemoteRefs}
+              organizationUrl={adoOrganizationUrl}
+              projectId={backendProjectId}
+              projectReference={adoProjectReference}
+            />
+          ) : (
+            <div className={`document-grid ${rightRailCollapsed || focusMode ? "rail-collapsed" : ""}`}>
+              <nav className="outline-panel" aria-label="Document outline">
+                <div className="section-title">
+                  <BookOpen size={16} aria-hidden="true" />
+                  Document Outline
+                </div>
+                {currentDocument.sections.map((section) => {
+                  const status = sectionStatuses[currentDocument.id]?.[section.id] ?? section.status;
+                  return (
+                    <button
+                      key={section.id}
+                      className={selectedSection.id === section.id ? "selected" : ""}
+                      onClick={() => setSelectedSectionId(section.id)}
+                      type="button"
+                    >
+                      <span>{section.title}</span>
+                      <StatusPill status={status} />
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <article className="document-canvas">
+                <div className="section-toolbar">
+                  <div>
+                    <span className="mini-label">Selected section</span>
+                    <h3>{selectedSection.title}</h3>
+                  </div>
+                  <div className="section-state-stack">
+                    <StatusPill status={currentStatus} />
+                    <SectionSyncPill sync={selectedSectionSync} />
+                    {(rightRailCollapsed || focusMode) && (
+                      <button
+                        className="rail-open-button"
+                        type="button"
+                        onClick={() => setRightRailCollapsed(false)}
+                      >
+                        Show rail
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {selectedSectionPendingActions.length > 0 && (
+                  <div className="section-ai-preview" aria-label="Pending AI draft for selected section">
+                    {selectedSectionPendingActions.slice(0, 1).map((action) => (
+                      <div key={action.id}>
+                        <div className="section-ai-preview-header">
+                          <div>
+                            <span className="mini-label">
+                              {isWebhookCommentTriageAction(action) ? "Webhook comment triage" : "Pending AI draft"}
+                            </span>
+                            <strong>{action.title}</strong>
+                            <WebhookSourceLine source={action.payload.webhookSource} />
+                          </div>
+                          <div>
+                            {isWebhookCommentTriageAction(action) ? (
+                              <button
+                                className="apply-proposal-button"
+                                type="button"
+                                disabled={triagingActionIds.has(action.id)}
+                                onClick={() => void triageWebhookCommentAction(action)}
+                              >
+                                {triagingActionIds.has(action.id) ? "Triaging..." : "Triage with agent"}
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftMessage(`Update the pending draft for ${selectedSection.title}: `)
+                                  }
+                                >
+                                  Edit draft
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftMessage(`Append to the pending draft for ${selectedSection.title}: `)
+                                  }
+                                >
+                                  Append
+                                </button>
+                                <button
+                                  className="apply-proposal-button"
+                                  type="button"
+                                  disabled={action.payload.documentReady === false}
+                                  onClick={() => void applyProposedAction(action)}
+                                >
+                                  Apply
+                                </button>
+                              </>
+                            )}
+                            <button type="button" onClick={() => void rejectProposedAction(action)}>
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                        {action.payload.documentReady === false && (
+                          <div className="document-ready-warning">
+                            <AlertTriangle size={14} aria-hidden="true" />
+                            <div>
+                              <strong>Document draft is not ready to apply.</strong>
+                              {(action.payload.documentReadyBlockers ?? []).map((blocker) => (
+                                <span key={blocker}>{blocker}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <WebhookCommentBlock action={action} />
+                        <pre>{formatProposedActionPreview(action)}</pre>
+                        {action.payload.visualDrafts?.length ? (
+                          <div className="visual-preview-list" aria-label="Visual proposal preview">
+                            {action.payload.visualDrafts.map((visual, index) => (
+                              <VisualDraftCard key={`${action.id}-visual-${index}`} visual={visual} />
+                            ))}
+                          </div>
+                        ) : null}
+                        {!isWebhookCommentTriageAction(action) && (
+                          <div className="proposal-compare-grid">
+                            <div>
+                              <span className="mini-label">Before</span>
+                              <p>{selectedSectionBody.join(" ").slice(0, 420) || "No section text yet."}</p>
+                            </div>
+                            <div>
+                              <span className="mini-label">
+                                {action.payload.bddDrafts?.length
+                                  ? "BDD draft"
+                                  : action.type === "replace_section_body" || action.type === "append_section_paragraph"
+                                    ? "Proposed changes"
+                                    : "Document-ready draft"}
+                              </span>
+                              {action.type === "replace_section_body" || action.type === "append_section_paragraph" ? (
+                                <WordDiff
+                                  after={formatProposedActionPreview(action)}
+                                  before={selectedSectionBody.join(" ")}
+                                  mode={action.type === "append_section_paragraph" ? "append" : "replace"}
+                                />
+                              ) : (
+                                <p>{formatProposedActionPreview(action)}</p>
+                              )}
+                            </div>
+                            <div>
+                              <span className="mini-label">Source Evidence</span>
+                              <div className="source-badge-list">
+                                {(action.payload.sourceReferences?.length
+                                  ? action.payload.sourceReferences
+                                  : contextualReferences.slice(0, 3)
+                                ).map((reference) => (
+                                  <a key={reference.id} href={reference.url} target="_blank" rel="noreferrer">
+                                    <ExternalLink size={12} aria-hidden="true" />
+                                    {reference.title}
+                                  </a>
+                                ))}
+                                {action.payload.citations?.map((citation) => (
+                                  <span key={citation}>{citation}</span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="editable-section">
+                  <SectionVisualList
+                    visuals={selectedSectionVisuals}
+                    placement="before-section"
+                    onRender={(visual) => void renderSectionVisualBlock(visual)}
+                  />
+                  {selectedSectionBody.map((paragraph, index) => (
+                    <div key={`${selectedSection.id}-${index}`}>
+                      <p
+                        contentEditable
+                        suppressContentEditableWarning
+                        onBlur={(event) =>
+                          updateSectionParagraph(
+                            selectedSection.id,
+                            index,
+                            event.currentTarget.textContent ?? "",
+                          )
+                        }
+                      >
+                        {paragraph}
+                      </p>
+                      <SectionVisualList
+                        visuals={selectedSectionVisuals}
+                        placement="after-paragraph"
+                        paragraphIndex={index}
+                        onRender={(visual) => void renderSectionVisualBlock(visual)}
+                      />
+                    </div>
+                  ))}
+                  <SectionVisualList
+                    visuals={selectedSectionVisuals}
+                    placement="after-section"
+                    onRender={(visual) => void renderSectionVisualBlock(visual)}
+                  />
+                </div>
+
+                {currentDocument.id === "standards-os" &&
+                  (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
+                    <StandardsDocumentManager
+                      category={selectedSection.id as StandardsDocumentCategory}
+                      documents={standardsDocuments.filter((document) => document.category === selectedSection.id)}
+                      message={standardsDocumentMessage}
+                      onDelete={(documentId) =>
+                        void deleteStandardsDocument(documentId).catch((error) =>
+                          setStandardsDocumentMessage(
+                            error instanceof Error ? error.message : "Could not delete standards document.",
+                          ),
+                        )
+                      }
+                      onReplace={(documentId, file) =>
+                        void replaceStandardsDocumentFile(documentId, file).catch((error) =>
+                          setStandardsDocumentMessage(
+                            error instanceof Error ? error.message : "Could not replace standards document file.",
+                          ),
+                        )
+                      }
+                      onUpdate={(documentId, patch) =>
+                        void updateStandardsDocument(documentId, patch).catch((error) =>
+                          setStandardsDocumentMessage(
+                            error instanceof Error ? error.message : "Could not update standards document.",
+                          ),
+                        )
+                      }
+                      onUpload={(category, file, metadata) =>
+                        void createStandardsDocument(category, file, metadata).catch((error) =>
+                          setStandardsDocumentMessage(
+                            error instanceof Error ? error.message : "Could not upload standards document.",
+                          ),
+                        )
+                      }
+                    />
+                  )}
+
+                <div className="trace-badges" aria-label="Traceability badges">
+                  {selectedSection.badges.map((badge) => (
+                    <span key={badge}>
+                      <Link2 size={13} aria-hidden="true" />
+                      {badge}
+                    </span>
+                  ))}
+                  {selectedSectionReferences.map((reference) => (
+                    <a key={reference.id} href={reference.url} target="_blank" rel="noreferrer">
+                      <ExternalLink size={13} aria-hidden="true" />
+                      {reference.title}
+                    </a>
+                  ))}
+                </div>
+
+                <div className="review-controls" aria-label="Section review controls">
+                  <button type="button" onClick={() => updateSelectedStatus("Draft")}>
+                    <PenLine size={16} aria-hidden="true" />
+                    Draft
+                  </button>
+                  <button type="button" onClick={() => updateSelectedStatus("Reviewed")}>
+                    <ClipboardCheck size={16} aria-hidden="true" />
+                    Reviewed
+                  </button>
+                  <button type="button" onClick={() => updateSelectedStatus("Approved")}>
+                    <BadgeCheck size={16} aria-hidden="true" />
+                    Approved
+                  </button>
+                  {currentStatus === "Approved" && (
+                    <button type="button" onClick={() => void postSelectedSectionToAdo()}>
+                      <GitBranch size={16} aria-hidden="true" />
+                      Post section to ADO
+                    </button>
+                  )}
+                  {selectedSectionAdoUrl && (
+                    <a className="ado-section-link" href={selectedSectionAdoUrl} target="_blank" rel="noreferrer">
+                      <ExternalLink size={16} aria-hidden="true" />
+                      Open in ADO
+                    </a>
+                  )}
+                </div>
+
+                {selectedSectionVersions.length > 0 && (
+                  <details className="section-history">
+                    <summary>Section history</summary>
+                    <div>
+                      {selectedSectionVersions.slice(0, 5).map((version) => (
+                        <p key={version.id}>
+                          <strong>{version.eventType.replace("_", " ")}</strong>
+                          <span>{version.summary}</span>
+                          <em>
+                            {version.actorRole} · {formatTimestamp(version.createdAt)}
+                          </em>
+                        </p>
+                      ))}
+                    </div>
+                  </details>
+                )}
+
+                {activeStage === "hla" && (
+                  <ArchitectureStateMatrix
+                    selectedView={selectedArchitectureView}
+                    onSelectView={setSelectedArchitectureView}
+                  />
+                )}
+              </article>
+
+              {!rightRailCollapsed && !focusMode && (
+              <aside className="governance-rail" aria-label="Governance and traceability">
+                <div className="rail-tabs" role="tablist" aria-label="Governance rail tabs">
+                  {railTabs.map((tab) => (
+                    <button
+                      key={tab}
+                      className={activeRailTab === tab ? "active" : ""}
+                      type="button"
+                      onClick={() => setActiveRailTab(tab)}
+                      role="tab"
+                      aria-selected={activeRailTab === tab}
+                    >
+                      <span>{tab}</span>
+                      {railCounts[tab] > 0 && <em>{railCounts[tab]}</em>}
+                    </button>
+                  ))}
+                </div>
+
+                {activeRailTab === "Gate" && (
+                  <>
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <ShieldCheck size={16} aria-hidden="true" />
+                        Quality Gate
+                      </div>
+                      <div className="quality-list">
+                        {currentDocument.qualityChecks.map((check) => (
+                          <div className="quality-row" key={check.label}>
+                            <QualityIcon state={check.state} />
+                            <span>{check.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <FileCheck2 size={16} aria-hidden="true" />
+                        Approvals
+                      </div>
+                      <div className="approval-list">
+                        {currentDocument.approvals.map((approval, index) => (
+                          <div key={approval}>
+                            <span>{index + 1}</span>
+                            <p>{approval}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {activeRailTab === "Traceability" && (
+                  <>
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <GitBranch size={16} aria-hidden="true" />
+                        Traceability Matrix
+                      </div>
+                      <div className="trace-list">
+                        {traceabilityMap.links.map((link) => (
+                          <span key={link.id} className={`trace-status ${link.status}`}>
+                            <strong>{link.fromLabel}</strong>
+                            {`${link.fromType} -> ${link.toType}: ${link.toLabel}`}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="trace-graph" aria-label="Traceability graph">
+                      {traceabilityMap.nodes.slice(0, 8).map((node) => (
+                        <span key={node.id}>{node.label}</span>
+                      ))}
+                    </div>
+                    {traceabilityMap.blockers.length > 0 && (
+                      <div className="rail-block">
+                        <div className="section-title">
+                          <AlertTriangle size={16} aria-hidden="true" />
+                          Blockers
+                        </div>
+                        <div className="comment-list">
+                          {traceabilityMap.blockers.map((blocker) => (
+                            <p key={blocker}>{blocker}</p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {activeRailTab === "References" && (
+                  <div className="rail-block">
+                    <div className="section-title">
+                      <Library size={16} aria-hidden="true" />
+                      Context References
+                    </div>
+                    <div className="reference-list">
+                      {contextualReferences.map((reference) => (
+                        <div key={reference.id} className="reference-card">
+                          <span>{reference.source}</span>
+                          <strong>{reference.title}</strong>
+                          <em>{reference.type} · {reference.accessLevel}</em>
+                          <div>
+                            <a href={reference.url} target="_blank" rel="noreferrer">
+                              <ExternalLink size={13} aria-hidden="true" />
+                              Open
+                            </a>
+                            <button type="button" onClick={() => void attachReferenceToSection(reference)}>
+                              Link to section
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeRailTab === "ADO" && (
+                  <div className="rail-block">
+                    <div className="section-title">
+                      <Network size={16} aria-hidden="true" />
+                      ADO Remote Links
+                    </div>
+                    <div className="remote-ref-list compact">
+                      {selectedSectionRemoteRefs.length > 0 ? (
+                        selectedSectionRemoteRefs.map((ref) => (
+                          <a key={remoteRefKey(ref)} href={ref.webUrl} target="_blank" rel="noreferrer">
+                            <ExternalLink size={13} aria-hidden="true" />
+                            <span>{ref.name ?? ref.path ?? ref.adoId}</span>
+                            {ref.status && <em>{ref.status}</em>}
+                          </a>
+                        ))
+                      ) : (
+                        <p>No remote ADO references for this section yet.</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeRailTab === "Actions" && (
+                  <div className="rail-block">
+                    <div className="section-title">
+                      <ClipboardList size={16} aria-hidden="true" />
+                      Governed Actions
+                    </div>
+                    {actionPlans.length > 0 && (
+                      <div className="action-plan-summary">
+                        <strong>Derived ADO Plans</strong>
+                        {actionPlans.slice(0, 3).map((action) => {
+                          const plan = action.payload.derivedWorkItemPlan;
+                          return (
+                            <div key={`plan-${action.id}`}>
+                              <span>{plan?.publishStatus ?? action.status}</span>
+                              <p>
+                                {plan?.workItems.length ?? 0} new item(s), {plan?.skippedExisting.length ?? 0} skipped
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="action-history-list">
+                      {recentGovernedActions.length > 0 ? (
+                        recentGovernedActions.map((action) => (
+                          <div className={`action-history-card ${action.status}`} key={action.id}>
+                            <div className="action-history-heading">
+                              <span>{formatActionStatus(action)}</span>
+                              <strong>{action.title}</strong>
+                              <em>{formatActionTimestamp(action)}</em>
+                            </div>
+                            {action.payload.derivedWorkItemPlan ? (
+                              <div className="action-plan-detail">
+                                <span>{action.payload.derivedWorkItemPlan.publishStatus}</span>
+                                <p>{formatDerivedPlanSummary(action)}</p>
+                              </div>
+                            ) : (
+                              <p>{action.rationale}</p>
+                            )}
+                            <pre>{formatProposedActionPreview(action)}</pre>
+                            <div className="action-history-controls">
+                              {getActionDocumentId(action) && (
+                                <button type="button" onClick={() => openActionTarget(action)}>
+                                  Open target
+                                </button>
+                              )}
+                              {action.status === "pending" &&
+                                (isWebhookCommentTriageAction(action) ? (
+                                  <button
+                                    type="button"
+                                    disabled={triagingActionIds.has(action.id)}
+                                    onClick={() => void triageWebhookCommentAction(action)}
+                                  >
+                                    {triagingActionIds.has(action.id) ? "Triaging..." : "Triage"}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={action.payload.documentReady === false}
+                                    onClick={() => void applyProposedAction(action)}
+                                  >
+                                    Apply
+                                  </button>
+                                ))}
+                              {action.status === "pending" && (
+                                <button type="button" onClick={() => void rejectProposedAction(action)}>
+                                  Reject
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p>No governed actions have been created yet.</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeRailTab === "Activity" && (
+                  <>
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <MessageSquareText size={16} aria-hidden="true" />
+                        Comments
+                      </div>
+                      <div className="comment-list">
+                        {currentDocument.comments.map((comment) => (
+                          <p key={comment}>{comment}</p>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <Download size={16} aria-hidden="true" />
+                        Export
+                      </div>
+                      <div className="export-grid">
+                        {exportTargets.map((target) => (
+                          <button key={target} type="button">
+                            {target}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </aside>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {commandPaletteOpen && (
+        <div className="command-palette-backdrop" role="presentation" onMouseDown={() => setCommandPaletteOpen(false)}>
+          <section
+            className="command-palette"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Command launcher"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="command-palette-heading">
+              <div>
+                <span className="mini-label">Action launcher</span>
+                <strong>Run a workbench action</strong>
+              </div>
+              <button type="button" onClick={() => setCommandPaletteOpen(false)} aria-label="Close command launcher">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <input
+              autoFocus
+              className="command-search"
+              value={commandQuery}
+              onChange={(event) => setCommandQuery(event.target.value)}
+              placeholder="Search actions: approve, ADO, BDD, API, evidence..."
+            />
+            <div className="command-list">
+              {filteredCommandActions.map((command) => (
+                <button key={command.id} type="button" onClick={() => runCommand(command)}>
+                  <strong>{command.label}</strong>
+                  <span>{command.description}</span>
+                </button>
+              ))}
+              {filteredCommandActions.length === 0 && <p>No matching actions.</p>}
+            </div>
+            <p className="command-shortcut">Shortcut: Cmd/Ctrl + K</p>
+          </section>
+        </div>
+      )}
+
+      <section className="chat-dock" aria-label="Persistent chat composer">
+        <div className="chat-dock-context">
+          <div>
+            <span className="mini-label">Agent prompt</span>
+            <strong>{activeStageConfig.title}</strong>
+          </div>
+          <span>{isStreaming ? "Streaming" : currentDocument.type}</span>
+        </div>
+
+        {governanceMessage && (
+          <div className="governance-message">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{governanceMessage}</span>
+          </div>
+        )}
+
+        {visiblePendingActions.length > 0 && (
+          <div className="proposed-actions" aria-label="Assistant proposed actions">
+            {visiblePendingActions.slice(0, 3).map((action) => (
+              <div className="proposed-action" key={action.id}>
+                <div>
+                  <strong>{action.title}</strong>
+                  <span>{action.rationale}</span>
+                  {getActionSectionId(action) && getActionSectionId(action) !== selectedSection.id && (
+                    <span className="action-target-line">
+                      Target: {currentDocument.sections.find((section) => section.id === getActionSectionId(action))?.title ?? getActionSectionId(action)}
+                    </span>
+                  )}
+                  <WebhookSourceLine source={action.payload.webhookSource} />
+                  <WebhookCommentBlock action={action} />
+                  {action.payload.documentReady === false && (
+                    <span className="document-ready-inline-warning">
+                      {(action.payload.documentReadyBlockers ?? []).join(" ")}
+                    </span>
+                  )}
+                  <pre>{formatProposedActionPreview(action)}</pre>
+                  {action.payload.visualDrafts?.length ? (
+                    <div className="visual-preview-list compact" aria-label="Visual proposal preview">
+                      {action.payload.visualDrafts.map((visual, index) => (
+                        <VisualDraftCard key={`${action.id}-dock-visual-${index}`} visual={visual} />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                {isWebhookCommentTriageAction(action) ? (
+                  <button
+                    type="button"
+                    disabled={triagingActionIds.has(action.id)}
+                    onClick={() => void triageWebhookCommentAction(action)}
+                  >
+                    {triagingActionIds.has(action.id) ? "Triaging..." : "Triage with agent"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={action.payload.documentReady === false}
+                    onClick={() => void applyProposedAction(action)}
+                  >
+                    Apply
+                  </button>
+                )}
+                <button type="button" onClick={() => void rejectProposedAction(action)}>
+                  Reject
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {uploadedDocuments.length > 0 && (
+          <div className="attached-documents" aria-label="Attached documents">
+            {uploadedDocuments.map((document) => (
+              <span key={document.id}>
+                <FileText size={14} aria-hidden="true" />
+                <strong>{document.name}</strong>
+                <em>{document.size}</em>
+                {document.indexingStatus && <em>{document.indexingStatus}</em>}
+                <button
+                  type="button"
+                  aria-label={`Remove ${document.name}`}
+                  title={`Remove ${document.name}`}
+                  onClick={() => removeUploadedDocument(document.id)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="composer-prompt-chips" aria-label="Suggested prompts">
+          {nextActionPrompts.map((prompt) => (
+            <button key={prompt} type="button" onClick={() => setDraftMessage(prompt)}>
+              {prompt}
+            </button>
+          ))}
+        </div>
+
+        <div className="chat-input-shell">
+          <input
+            ref={fileInputRef}
+            className="file-input"
+            type="file"
+            multiple
+            accept=".pdf,.doc,.docx,.md,.txt,.csv,.xlsx,.xls,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/gif,image/webp"
+            onChange={handleDocumentUpload}
+            aria-label="Upload documents"
+          />
+          <button
+            className="upload-button"
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Upload documents"
+            aria-label="Upload documents"
+          >
+            <Paperclip size={20} aria-hidden="true" />
+          </button>
+          <textarea
+            placeholder={composerPlaceholder(activeStage)}
+            aria-label="Message"
+            value={draftMessage}
+            onChange={(event) => setDraftMessage(event.target.value)}
+            onPaste={(event) => void handleComposerPaste(event)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                sendDraftMessage();
+              }
+            }}
+          />
+          <button
+            className="send-button"
+            type="button"
+            title="Send message"
+            aria-label="Send message"
+            onClick={sendDraftMessage}
+            disabled={isStreaming}
+          >
+            <Send size={20} aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function ProjectContextControl({
+  activeProjectId,
+  adoOrganizationUrl,
+  adoProjectSearchMessage,
+  adoProjectSearchQuery,
+  adoProjectSearchResults,
+  busyAction,
+  currentProject,
+  isOpen,
+  message,
+  newProjectName,
+  onAdoOrganizationUrlChange,
+  onAdoProjectSearchQueryChange,
+  onCreateProject,
+  onNewProjectNameChange,
+  onPullAdoProject,
+  onRenameProject,
+  onSearchAdoProjects,
+  onSwitchProject,
+  onToggleOpen,
+  projects,
+}: {
+  activeProjectId: string;
+  adoOrganizationUrl: string;
+  adoProjectSearchMessage: string;
+  adoProjectSearchQuery: string;
+  adoProjectSearchResults: AdoProjectSearchResult[];
+  busyAction: string;
+  currentProject?: LocalProject;
+  isOpen: boolean;
+  message: string;
+  newProjectName: string;
+  onAdoOrganizationUrlChange: (value: string) => void;
+  onAdoProjectSearchQueryChange: (value: string) => void;
+  onCreateProject: () => void;
+  onNewProjectNameChange: (value: string) => void;
+  onPullAdoProject: (project: AdoProjectSearchResult) => void;
+  onRenameProject: () => void;
+  onSearchAdoProjects: () => void;
+  onSwitchProject: (projectId: string) => void;
+  onToggleOpen: () => void;
+  projects: LocalProject[];
+}) {
+  const projectName = currentProject?.name ?? "Workbench Project";
+  const adoName = currentProject?.ado_project_name ?? currentProject?.ado_project_reference;
+  const adoStatus = currentProject?.sync_status && currentProject.sync_status !== "local"
+    ? currentProject.sync_status
+    : adoName
+      ? "linked"
+      : "unlinked";
+  const adoUrl = currentProject?.ado_project_web_url;
+
+  return (
+    <div className="project-context">
+      <button
+        className="project-context-button"
+        type="button"
+        onClick={onToggleOpen}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+      >
+        <BriefcaseBusiness size={17} aria-hidden="true" />
+        <span>
+          <strong>Project: {projectName}</strong>
+          <em>ADO: {adoName ? `${adoName} (${adoStatus})` : "not linked"}</em>
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="project-switcher" role="dialog" aria-label="Project switcher">
+          <div className="project-switcher-header">
+            <div>
+              <span className="mini-label">Local workbench project</span>
+              <strong>{projectName}</strong>
+            </div>
+            <button type="button" onClick={onRenameProject} disabled={busyAction === "rename"}>
+              Rename
+            </button>
+          </div>
+
+          {adoUrl && (
+            <a className="project-ado-link" href={adoUrl} target="_blank" rel="noreferrer">
+              <ExternalLink size={14} aria-hidden="true" />
+              Open ADO project
+            </a>
+          )}
+
+          <div className="project-list" role="listbox" aria-label="Local projects">
+            {projects.map((project) => {
+              const isActive = project.id === activeProjectId || project.id === currentProject?.id;
+              return (
+                <button
+                  key={project.id}
+                  className={`project-row ${isActive ? "active" : ""}`}
+                  type="button"
+                  onClick={() => onSwitchProject(project.id)}
+                  disabled={isActive}
+                >
+                  <span>
+                    <strong>{project.name}</strong>
+                    <em>
+                      {project.ado_project_name || project.ado_project_reference
+                        ? `ADO linked · ${project.ado_project_name ?? project.ado_project_reference}`
+                        : "Local draft only"}
+                    </em>
+                  </span>
+                  <small>{project.updated_at ? formatTimestamp(project.updated_at) : "New"}</small>
+                </button>
+              );
+            })}
+          </div>
+
+          <section className="ado-project-search" aria-label="ADO project search">
+            <div className="ado-project-search-heading">
+              <span className="mini-label">ADO project search</span>
+              <strong>Find and pull a project</strong>
+            </div>
+            <label>
+              Organization URL
+              <input
+                type="url"
+                value={adoOrganizationUrl}
+                onChange={(event) => onAdoOrganizationUrlChange(event.target.value)}
+                placeholder="https://dev.azure.com/your-org"
+                aria-label="Azure DevOps organization URL"
+              />
+            </label>
+            <div className="ado-project-search-row">
+              <label>
+                Search
+                <input
+                  type="search"
+                  value={adoProjectSearchQuery}
+                  onChange={(event) => onAdoProjectSearchQueryChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      onSearchAdoProjects();
+                    }
+                  }}
+                  placeholder="Project name, id, or keyword"
+                  aria-label="Search Azure DevOps projects"
+                />
+              </label>
+              <button type="button" onClick={onSearchAdoProjects} disabled={Boolean(busyAction)}>
+                {busyAction === "ado-search" ? "Searching" : "Search ADO"}
+              </button>
+            </div>
+            {adoProjectSearchMessage && <p className="project-message">{adoProjectSearchMessage}</p>}
+            {adoProjectSearchResults.length > 0 && (
+              <div className="ado-project-results">
+                {adoProjectSearchResults.map((project) => {
+                  const pullAction = `ado-pull:${project.id ?? project.name}`;
+                  return (
+                    <article className="ado-project-result" key={project.id ?? project.name}>
+                      <div>
+                        <strong>{project.name}</strong>
+                        <em>
+                          {[project.id, project.state, project.visibility].filter(Boolean).join(" · ") || "ADO project"}
+                        </em>
+                        {project.description && <p>{project.description}</p>}
+                      </div>
+                      <button type="button" onClick={() => onPullAdoProject(project)} disabled={Boolean(busyAction)}>
+                        {busyAction === pullAction ? "Pulling" : "Pull"}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <div className="project-create-row">
+            <input
+              type="text"
+              value={newProjectName}
+              onChange={(event) => onNewProjectNameChange(event.target.value)}
+              placeholder="New local project name"
+              aria-label="New local project name"
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  onCreateProject();
+                }
+              }}
+            />
+            <button type="button" onClick={onCreateProject} disabled={busyAction === "create"}>
+              New project
+            </button>
+          </div>
+
+          {message && <p className="project-message">{message}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StandardsDocumentManager({
+  category,
+  documents,
+  message,
+  onDelete,
+  onReplace,
+  onUpdate,
+  onUpload,
+}: {
+  category: StandardsDocumentCategory;
+  documents: StandardsDocument[];
+  message: string;
+  onDelete: (documentId: string) => void;
+  onReplace: (documentId: string, file: File) => void;
+  onUpdate: (
+    documentId: string,
+    patch: { category?: StandardsDocumentCategory; description?: string; title?: string },
+  ) => void;
+  onUpload: (
+    category: StandardsDocumentCategory,
+    file: File,
+    metadata?: { description?: string; title?: string },
+  ) => void;
+}) {
+  const [description, setDescription] = useState("");
+  const [title, setTitle] = useState("");
+  const inputId = `${category}-standards-document-upload`;
+  const label = category === "templates" ? "Template Documents" : "Pattern Documents";
+
+  const handleUpload = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) {
+      return;
+    }
+    onUpload(category, file, { description, title });
+    setDescription("");
+    setTitle("");
+  };
+
+  const handleUpdate = (document: StandardsDocument) => {
+    const nextTitle = window.prompt("Document title", document.title);
+    if (nextTitle === null) {
+      return;
+    }
+    const nextDescription = window.prompt("Description", document.description ?? "");
+    if (nextDescription === null) {
+      return;
+    }
+    onUpdate(document.id, {
+      description: nextDescription,
+      title: nextTitle,
+    });
+  };
+
+  return (
+    <section className="standards-document-manager" aria-label={label}>
+      <div className="standards-document-heading">
+        <div>
+          <span className="mini-label">Controlled standards files</span>
+          <strong>{label}</strong>
+        </div>
+        <label className="standards-upload-button" htmlFor={inputId}>
+          <Paperclip size={15} aria-hidden="true" />
+          Upload PDF, Word, or PowerPoint
+        </label>
+        <input
+          accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          className="file-input"
+          id={inputId}
+          onChange={handleUpload}
+          type="file"
+        />
+      </div>
+
+      <div className="standards-upload-fields">
+        <label>
+          Title for next upload
+          <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Use file name by default" />
+        </label>
+        <label>
+          Description
+          <input
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder={category === "templates" ? "BRS, FRS, HLA, or approval template" : "Login, payment, catalogue, or notification pattern"}
+          />
+        </label>
+      </div>
+
+      {message && (
+        <div className="standards-document-message">
+          <AlertTriangle size={14} aria-hidden="true" />
+          {message}
+        </div>
+      )}
+
+      <div className="standards-document-list">
+        {documents.length ? (
+          documents.map((document) => (
+            <div className="standards-document-row" key={document.id}>
+              <div>
+                <strong>{document.title}</strong>
+                <span>{document.fileName}</span>
+                {document.description && <p>{document.description}</p>}
+                <em>
+                  {document.mimeType} · {formatFileSize(document.size)} · updated {formatTimestamp(document.updatedAt)}
+                </em>
+              </div>
+              <div className="standards-document-actions">
+                <a href={`/api/standards-documents/${document.id}/file`} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} aria-hidden="true" />
+                  View
+                </a>
+                <button type="button" onClick={() => handleUpdate(document)}>
+                  <PenLine size={14} aria-hidden="true" />
+                  Update
+                </button>
+                <label>
+                  <RefreshCcw size={14} aria-hidden="true" />
+                  Replace
+                  <input
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    className="file-input"
+                    type="file"
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) {
+                        onReplace(document.id, file);
+                      }
+                    }}
+                  />
+                </label>
+                <button type="button" onClick={() => onDelete(document.id)}>
+                  <X size={14} aria-hidden="true" />
+                  Delete
+                </button>
+              </div>
+            </div>
+          ))
+        ) : (
+          <p className="standards-document-empty">
+            No {category === "templates" ? "template" : "pattern"} documents have been uploaded yet.
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function AdoProjectPanel({
+  busyAction,
+  importedDrafts,
+  isOpen,
+  message,
+  onApplyImportedDraft,
+  onCreateProject,
+  onImport,
+  onOrganizationUrlChange,
+  onPreviewCreate,
+  onProjectReferenceChange,
+  onPublish,
+  onResolve,
+  onToggleOpen,
+  organizationUrl,
+  preview,
+  projectReference,
+  publishResult,
+  remoteRefs,
+  status,
+}: {
+  busyAction: string;
+  importedDrafts: AdoImportedDraft[];
+  isOpen: boolean;
+  message: string;
+  onApplyImportedDraft: (draft: AdoImportedDraft) => void;
+  onCreateProject: () => void;
+  onImport: () => void;
+  onOrganizationUrlChange: (value: string) => void;
+  onPreviewCreate: () => void;
+  onProjectReferenceChange: (value: string) => void;
+  onPublish: () => void;
+  onResolve: () => void;
+  onToggleOpen: () => void;
+  organizationUrl: string;
+  preview?: AdoPreview;
+  projectReference: string;
+  publishResult?: AdoPublishResult;
+  remoteRefs: AdoRemoteRefs;
+  status: AdoSyncStatus;
+}) {
+  const isBusy = Boolean(busyAction);
+  const wikiPageRefs = publishResult?.remoteRefs?.wikiPages ?? remoteRefs.wikiPages ?? [];
+  const workItemRefs = publishResult?.remoteRefs?.workItems ?? remoteRefs.workItems ?? [];
+  const testRefs = [
+    ...(publishResult?.remoteRefs?.testPlans ?? remoteRefs.testPlans ?? []),
+    ...(publishResult?.remoteRefs?.testSuites ?? remoteRefs.testSuites ?? []),
+    ...(publishResult?.remoteRefs?.testCases ?? remoteRefs.testCases ?? []),
+    ...(publishResult?.remoteRefs?.testRuns ?? remoteRefs.testRuns ?? []),
+    ...(publishResult?.remoteRefs?.bugs ?? remoteRefs.bugs ?? []),
+  ];
+  const projectLastSynced = remoteRefs.project?.lastSyncedAt ?? remoteRefs.wiki?.lastSyncedAt;
+
+  return (
+    <section className={`ado-project-panel ${isOpen ? "" : "collapsed"}`} aria-label="Azure DevOps project reference">
+      <div className="ado-heading">
+        <div>
+          <p className="eyebrow">Azure DevOps system of record</p>
+          <h2>
+            <Network size={20} aria-hidden="true" />
+            ADO Project
+          </h2>
+        </div>
+        <div className="panel-heading-actions">
+          <span className={`ado-status ${status.replace(/\s+/g, "-")}`}>{status}</span>
+          <button type="button" onClick={onToggleOpen} aria-expanded={isOpen}>
+            {isOpen ? "Collapse" : "Expand"}
+          </button>
+        </div>
+      </div>
+
+      {!isOpen && (
+        <div className="ado-compact-summary">
+          <div>
+            <span>Project</span>
+            <strong>{remoteRefs.project?.name ?? projectReference}</strong>
+            {remoteRefs.project?.adoId && <em>ID: {remoteRefs.project.adoId}</em>}
+          </div>
+          <div>
+            <span>Last sync</span>
+            <strong>{projectLastSynced ? formatTimestamp(projectLastSynced) : "Not synced"}</strong>
+            <em>{message}</em>
+          </div>
+          <div className="ado-remote-links compact-actions">
+            {remoteRefs.project?.webUrl && (
+              <a href={remoteRefs.project.webUrl} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} aria-hidden="true" />
+                Project
+              </a>
+            )}
+            {remoteRefs.wiki?.webUrl && (
+              <a href={remoteRefs.wiki.webUrl} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} aria-hidden="true" />
+                Wiki
+              </a>
+            )}
+            <details className="ado-sync-menu">
+              <summary>Sync</summary>
+              <button type="button" onClick={onResolve} disabled={isBusy}>Resolve</button>
+              <button type="button" onClick={onImport} disabled={isBusy}>Import</button>
+              <button type="button" onClick={onPublish} disabled={isBusy}>Publish</button>
+            </details>
+          </div>
+        </div>
+      )}
+
+      {isOpen && (
+        <>
+          <div className="ado-control-grid">
+            <label>
+              Organization URL
+              <input
+                value={organizationUrl}
+                onChange={(event) => onOrganizationUrlChange(event.target.value)}
+                placeholder="https://dev.azure.com/your-organization"
+              />
+            </label>
+            <label>
+              Project reference / name
+              <input
+                value={projectReference}
+                onChange={(event) => onProjectReferenceChange(event.target.value)}
+                placeholder="MTN Digital Journey Enablement"
+              />
+            </label>
+            <div className="ado-action-grid">
+              <button type="button" onClick={onResolve} disabled={isBusy}>
+                <Link2 size={15} aria-hidden="true" />
+                Resolve project
+              </button>
+              <button type="button" onClick={onPreviewCreate} disabled={isBusy}>
+                <FileCheck2 size={15} aria-hidden="true" />
+                Preview create
+              </button>
+              <button type="button" onClick={onCreateProject} disabled={isBusy || !preview}>
+                <BadgeCheck size={15} aria-hidden="true" />
+                Create project
+              </button>
+              <button type="button" onClick={onImport} disabled={isBusy}>
+                <Download size={15} aria-hidden="true" />
+                Import from ADO
+              </button>
+              <button type="button" onClick={onPublish} disabled={isBusy}>
+                <GitBranch size={15} aria-hidden="true" />
+                Publish to ADO
+              </button>
+            </div>
+          </div>
+
+          <div className={`ado-message ${status === "error" ? "error" : ""}`}>
+            {status === "error" ? (
+              <AlertTriangle size={16} aria-hidden="true" />
+            ) : (
+              <RefreshCcw size={16} aria-hidden="true" />
+            )}
+            <span>{busyAction ? `${message} (${busyAction})` : message}</span>
+          </div>
+
+          {(remoteRefs.project || remoteRefs.wiki) && (
+            <div className="ado-remote-summary" aria-label="Azure DevOps remote references">
+              {remoteRefs.project && (
+                <div>
+                  <span>Project ID</span>
+                  <strong>{remoteRefs.project.adoId ?? "Pending"}</strong>
+                </div>
+              )}
+              {projectLastSynced && (
+                <div>
+                  <span>Last sync</span>
+                  <strong>{formatTimestamp(projectLastSynced)}</strong>
+                </div>
+              )}
+              <div className="ado-remote-links">
+                {remoteRefs.project?.webUrl && (
+                  <a href={remoteRefs.project.webUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink size={14} aria-hidden="true" />
+                    Open Project
+                  </a>
+                )}
+                {remoteRefs.wiki?.webUrl && (
+                  <a href={remoteRefs.wiki.webUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink size={14} aria-hidden="true" />
+                    Open Wiki
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          {(preview || publishResult || importedDrafts.length > 0 || wikiPageRefs.length > 0 || workItemRefs.length > 0 || testRefs.length > 0) && (
+            <div className="ado-sync-grid">
+          {preview && (
+            <div className="ado-sync-card">
+              <strong>Create preview</strong>
+              <span>Project: {preview.projectName}</span>
+              <span>Process: {preview.processName}</span>
+              <span>Wiki: {preview.wikiName}</span>
+              <div className="ado-chip-list">
+                {preview.wikiPages.map((page) => (
+                  <span key={page.path}>{page.path}</span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {publishResult && (
+            <div className="ado-sync-card">
+              <strong>Last publish result</strong>
+              <span>Status: {publishResult.status ?? "synced"}</span>
+              <span>Wiki pages: {publishResult.wiki?.pushedPages?.length ?? 0}</span>
+              <span>
+                Board items:{" "}
+                {publishResult.board?.created?.length ??
+                  publishResult.board?.mapping?.workItems?.length ??
+                  0}
+              </span>
+              <span>
+                Test cases: {publishResult.testPlans?.createdCases?.length ?? publishResult.remoteRefs?.testCases?.length ?? 0}
+              </span>
+              {publishResult.syncedAt && <span>Synced: {formatTimestamp(publishResult.syncedAt)}</span>}
+            </div>
+          )}
+
+          {wikiPageRefs.length > 0 && (
+            <div className="ado-sync-card">
+              <strong>Wiki page links</strong>
+              <div className="remote-ref-list">
+                {wikiPageRefs.slice(0, 6).map((ref) => (
+                  <a key={`${ref.localType}-${ref.localId}-${ref.path}`} href={ref.webUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{ref.name ?? ref.path}</span>
+                    {ref.status && <em>{ref.status}</em>}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {workItemRefs.length > 0 && (
+            <div className="ado-sync-card">
+              <strong>Board item links</strong>
+              <div className="remote-ref-list">
+                {workItemRefs.slice(0, 6).map((ref) => (
+                  <a key={`${ref.localId}-${ref.adoId}`} href={ref.webUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{ref.adoId ? `#${ref.adoId} ${ref.name}` : ref.name}</span>
+                    {ref.status && <em>{ref.status}</em>}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {testRefs.length > 0 && (
+            <div className="ado-sync-card">
+              <strong>Test Plan links</strong>
+              <div className="remote-ref-list">
+                {testRefs.slice(0, 8).map((ref) => (
+                  <a key={`${ref.kind}-${ref.localId}-${ref.adoId}`} href={ref.webUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{ref.adoId ? `#${ref.adoId} ${ref.name}` : ref.name}</span>
+                    {ref.status && <em>{ref.status}</em>}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {importedDrafts.length > 0 && (
+            <div className="ado-sync-card imported">
+              <strong>Imported editable drafts</strong>
+              {importedDrafts.map((draft) => (
+                <div className="imported-draft-row" key={draft.pagePath}>
+                  <span>{draft.pagePath}</span>
+                  <em>{draft.sections.length} matched section{draft.sections.length === 1 ? "" : "s"}</em>
+                  <button type="button" onClick={() => onApplyImportedDraft(draft)}>
+                    Apply imported draft
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function StatusPill({ status }: { status: SectionStatus }) {
+  return <span className={`status-pill ${status.toLowerCase().replace(/\s+/g, "-")}`}>{status}</span>;
+}
+
+function SectionSyncPill({ sync }: { sync: SectionSyncMetadata }) {
+  return (
+    <span className={`sync-pill ${sync.syncStatus.replace(/\s+/g, "-")}`}>
+      {sync.syncStatus}
+      {sync.lastPushedAt ? ` · ${formatTimestamp(sync.lastPushedAt)}` : ""}
+    </span>
+  );
+}
+
+function WebhookSourceLine({ source }: { source?: ProposedAction["payload"]["webhookSource"] }) {
+  if (!source) {
+    return null;
+  }
+
+  const label = [
+    source.source.toUpperCase(),
+    source.eventType,
+    source.workItemId ? `#${source.workItemId}` : undefined,
+    source.workItemState,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const title = source.workItemTitle ? `: ${source.workItemTitle}` : "";
+
+  return (
+    <span className="webhook-source-line">
+      <ExternalLink size={12} aria-hidden="true" />
+      {source.workItemUrl ? (
+        <a href={source.workItemUrl} target="_blank" rel="noreferrer">
+          {label}
+          {title}
+        </a>
+      ) : (
+        <>
+          {label}
+          {title}
+        </>
+      )}
+    </span>
+  );
+}
+
+function WebhookCommentBlock({ action }: { action: ProposedAction }) {
+  const comment = action.payload.comment ?? action.payload.webhookSource?.comment;
+  if (!comment) {
+    return null;
+  }
+
+  return (
+    <div className="webhook-comment-card">
+      <span className="mini-label">Source comment</span>
+      <p>{comment}</p>
+    </div>
+  );
+}
+
+function VisualDraftCard({ visual }: { visual: SectionVisualDraft }) {
+  return (
+    <div className={`section-visual-card draft ${visual.kind}`}>
+      <div className="visual-card-header">
+        <span>
+          <ImageIcon size={14} aria-hidden="true" />
+          {visual.title ?? visual.kind}
+        </span>
+        <em>{visual.kind}</em>
+      </div>
+      {visual.sourceText ? <pre>{visual.sourceText}</pre> : <p>No visual source is available.</p>}
+    </div>
+  );
+}
+
+function SectionVisualList({
+  onRender,
+  paragraphIndex,
+  placement,
+  visuals,
+}: {
+  onRender?: (visual: SectionVisual) => void;
+  paragraphIndex?: number;
+  placement: SectionVisualPlacement;
+  visuals: SectionVisual[];
+}) {
+  const filtered = visuals.filter(
+    (visual) =>
+      visual.placement === placement &&
+      (placement !== "after-paragraph" || Number(visual.paragraphIndex ?? 0) === Number(paragraphIndex ?? 0)),
+  );
+
+  if (!filtered.length) {
+    return null;
+  }
+
+  return (
+    <div className="section-visual-list">
+      {filtered.map((visual) => (
+        <SectionVisualCard key={visual.id} visual={visual} onRender={onRender} />
+      ))}
+    </div>
+  );
+}
+
+function SectionVisualCard({
+  onRender,
+  visual,
+}: {
+  onRender?: (visual: SectionVisual) => void;
+  visual: SectionVisual;
+}) {
+  const canLoadFile = visual.kind === "image" || visual.renderStatus === "rendered";
+
+  return (
+    <figure className={`section-visual-card ${visual.kind}`}>
+      <div className="visual-card-header">
+        <span>
+          <ImageIcon size={14} aria-hidden="true" />
+          {visual.title}
+        </span>
+        <div>
+          <em>{visual.kind === "plantuml" ? `PlantUML · ${visual.renderStatus}` : visual.kind}</em>
+          {(visual.adoSyncStatus || visual.adoAttachmentPath || visual.adoAttachmentUrl) && (
+            <em>{`ADO · ${visual.adoSyncStatus ?? "posted"}`}</em>
+          )}
+          {visual.adoAttachmentUrl && (
+            <a href={visual.adoAttachmentUrl} target="_blank" rel="noreferrer">
+              Open in ADO
+            </a>
+          )}
+          {visual.kind === "plantuml" && visual.renderStatus !== "rendered" && onRender && (
+            <button type="button" onClick={() => onRender(visual)}>
+              Render
+            </button>
+          )}
+        </div>
+      </div>
+      {canLoadFile ? (
+        <img src={`/api/section-visuals/${visual.id}/file`} alt={visual.altText} />
+      ) : (
+        <>
+          <pre>{visual.sourceText || "Visual source is empty."}</pre>
+          {visual.kind === "plantuml" && (
+            <figcaption>
+              Configure <code>PLANTUML_SERVER_URL</code> and render this visual before publishing it as an image.
+            </figcaption>
+          )}
+        </>
+      )}
+    </figure>
+  );
+}
+
+function QualityIcon({ state }: { state: QualityState }) {
+  if (state === "pass") {
+    return <CheckCircle2 className="quality-icon pass" size={16} aria-hidden="true" />;
+  }
+
+  if (state === "warn") {
+    return <AlertTriangle className="quality-icon warn" size={16} aria-hidden="true" />;
+  }
+
+  return <RefreshCcw className="quality-icon open" size={16} aria-hidden="true" />;
+}
+
+function ArchitectureStateMatrix({
+  selectedView,
+  onSelectView,
+}: {
+  selectedView: string;
+  onSelectView: (view: string) => void;
+}) {
+  const currentView =
+    architectureStates.find((state) => state.view === selectedView) ?? architectureStates[0];
+  const Icon = currentView.icon;
+
+  return (
+    <section className="architecture-matrix" aria-label="Architecture state model">
+      <div className="matrix-header">
+        <div>
+          <span className="mini-label">As-Is / Transition / Target</span>
+          <h3>
+            <Icon size={18} aria-hidden="true" />
+            {currentView.view} Architecture
+          </h3>
+        </div>
+        <div className="view-switcher">
+          {architectureStates.map((state) => {
+            const StateIcon = state.icon;
+            return (
+              <button
+                key={state.view}
+                className={state.view === currentView.view ? "active" : ""}
+                onClick={() => onSelectView(state.view)}
+                type="button"
+                title={`${state.view} Architecture`}
+              >
+                <StateIcon size={15} aria-hidden="true" />
+                {state.view}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="state-grid">
+        <div>
+          <span>As-Is / Baseline</span>
+          <p>{currentView.asIs}</p>
+        </div>
+        <div>
+          <span>Transition</span>
+          <p>{currentView.transition}</p>
+        </div>
+        <div>
+          <span>Target</span>
+          <p>{currentView.target}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function stageIntro(stage: StageKey) {
+  if (stage === "business") {
+    return "I can help generate BRS, FRS, API contract evidence, and requirement traceability for human approval.";
+  }
+
+  if (stage === "hla") {
+    return "I can turn approved requirements into as-is, transition, and target architecture views with ADR and RAID traceability.";
+  }
+
+  if (stage === "quality") {
+    return "I can help shape QA strategy, generate test cases, identify missing coverage, manage evidence, and prepare ADO Test Plan sync.";
+  }
+
+  return "I can help configure standards, templates, governance gates, reusable patterns, and framework rules for downstream use.";
+}
+
+function buildNextActions(stage: StageKey, documentType: string, sectionTitle: string) {
+  if (stage === "standards") {
+    return [
+      `Draft the standard rules for ${sectionTitle}`,
+      "Identify the mandatory quality gate evidence",
+      "Link this standard to downstream BRS, FRS, and HLA checks",
+    ];
+  }
+
+  if (stage === "hla") {
+    return [
+      `Draft the ${sectionTitle} architecture content`,
+      "Identify impacted as-is, transition, and target views",
+      "Create ADR and RAID entries linked to approved requirements",
+    ];
+  }
+
+  if (stage === "quality") {
+    return [
+      "Generate test scenarios from selected FRS section",
+      "Create Given/When/Then test cases",
+      "Map tests to API contract evidence",
+      "Identify missing coverage",
+      "Create UAT pack",
+    ];
+  }
+
+  if (documentType === "API Contracts") {
+    return [
+      "Create default 200, 201, 400, and 401 contract test evidence",
+      "Check preprod and prod contract parity",
+      "Draft the risk acceptance wording if parity differs",
+    ];
+  }
+  return [
+    `Draft the ${sectionTitle} section using uploaded and reference material`,
+    "Suggest eTOM process and SID information mappings",
+    "Create acceptance criteria and traceability links for this section",
+  ];
+}
+
+function filterReferenceMaterials(
+  references: ReferenceMaterial[],
+  {
+    documentType,
+    sectionTitle,
+    stage,
+  }: {
+    documentType: string;
+    sectionTitle: string;
+    stage: StageKey;
+  },
+) {
+  const sectionWords = tokenize(`${sectionTitle} ${documentType}`);
+  return references
+    .filter((reference) => reference.stage === "all" || reference.stage === stage)
+    .sort(
+      (left, right) =>
+        scoreReference(right, documentType, sectionWords) - scoreReference(left, documentType, sectionWords),
+    )
+    .slice(0, 8);
+}
+
+function tokenize(value: string) {
+  return value
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .map((word) => word.trim())
+    .filter((word) => word.length > 2);
+}
+
+function scoreReference(reference: ReferenceMaterial, documentType: string, sectionWords: string[]) {
+  const referenceDocument = reference.documentType?.toLowerCase();
+  let score = reference.stage === "all" ? 5 : 10;
+
+  if (!referenceDocument || referenceDocument === "all") {
+    score += 8;
+  } else if (referenceDocument === documentType.toLowerCase()) {
+    score += 20;
+  } else {
+    score += 4;
+  }
+
+  if (sectionWords.length) {
+    const referenceWords = tokenize([reference.title, reference.type, ...reference.sectionTags].join(" "));
+    score += sectionWords.filter((word) => referenceWords.includes(word)).length * 4;
+  }
+
+  return score;
+}
+
+function assistantResponse(stage: StageKey, prompt: string, attachments: UploadedDocument[] = []) {
+  const prefix = prompt.replace(/\?$/, "");
+  const attachmentContext = attachments.length
+    ? ` I would use ${attachments.length} attached document${attachments.length === 1 ? "" : "s"} as source material and keep the extracted facts traceable.`
+    : "";
+
+  if (stage === "standards") {
+    return `${prefix}: I would capture the rule in the standards library, attach it to the relevant approval gate, and make the required evidence visible in the document outline.${attachmentContext}`;
+  }
+
+  if (stage === "business") {
+    return `${prefix}: I would suggest candidate eTOM and SID mappings, acceptance evidence, and traceability links into the BRS or FRS matrix.${attachmentContext}`;
+  }
+
+  if (stage === "quality") {
+    return `${prefix}: I would map the requirement to scenarios, test cases, test data, API evidence, defects, and ADO Test Plan traceability.${attachmentContext}`;
+  }
+
+  return `${prefix}: I would identify the impacted architecture view, capture as-is, transition, and target state, then link the decision to a requirement and ADR.${attachmentContext}`;
+}
+
+function normalizeRemoteRefs(remoteRefs: AdoRemoteRefs | undefined, project?: Record<string, unknown>): AdoRemoteRefs {
+  return {
+    project:
+      remoteRefs?.project ??
+      (project?.ado_project_id || project?.ado_project_web_url
+        ? {
+            adoId: stringFromUnknown(project.ado_project_id),
+            kind: "project",
+            lastSyncedAt: stringFromUnknown(project.last_ado_sync_at),
+            localId: stringFromUnknown(project.ado_project_reference),
+            localType: "project",
+            name: stringFromUnknown(project.ado_project_name ?? project.ado_project_reference),
+            restUrl: stringFromUnknown(project.ado_project_rest_url),
+            status: stringFromUnknown(project.sync_status),
+            webUrl:
+              stringFromUnknown(project.ado_project_web_url) ??
+              buildClientProjectWebUrl(project.ado_org_url, project.ado_project_reference),
+          }
+        : undefined),
+    bugs: remoteRefs?.bugs ?? [],
+    testCases: remoteRefs?.testCases ?? [],
+    testPlans: remoteRefs?.testPlans ?? [],
+    testRuns: remoteRefs?.testRuns ?? [],
+    testSuites: remoteRefs?.testSuites ?? [],
+    visualAttachments: remoteRefs?.visualAttachments ?? [],
+    wiki:
+      remoteRefs?.wiki ??
+      (project?.wiki_id || project?.wiki_web_url
+        ? {
+            adoId: stringFromUnknown(project.wiki_id),
+            kind: "wiki",
+            lastSyncedAt: stringFromUnknown(project.last_ado_sync_at),
+            localId: "project-wiki",
+            localType: "wiki",
+            name: stringFromUnknown(project.wiki_name),
+            restUrl: stringFromUnknown(project.wiki_rest_url),
+            status: stringFromUnknown(project.sync_status),
+            webUrl: stringFromUnknown(project.wiki_web_url),
+          }
+        : undefined),
+    wikiPages: remoteRefs?.wikiPages ?? [],
+    workItems: remoteRefs?.workItems ?? [],
+  };
+}
+
+function mergeRemoteRefLists(current: AdoRemoteRef[] = [], incoming: AdoRemoteRef[] = []) {
+  const merged = new Map<string, AdoRemoteRef>();
+
+  for (const ref of [...current, ...incoming]) {
+    merged.set(remoteRefKey(ref), ref);
+  }
+
+  return Array.from(merged.values());
+}
+
+function remoteRefKey(ref: AdoRemoteRef) {
+  return [ref.kind, ref.localType ?? "", ref.localId ?? ref.path ?? ref.adoId ?? ref.name ?? ""].join(":");
+}
+
+function stringFromUnknown(value: unknown) {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function buildClientProjectWebUrl(organizationUrl: unknown, projectReference: unknown) {
+  const org = stringFromUnknown(organizationUrl)?.replace(/\/+$/, "");
+  const project = stringFromUnknown(projectReference);
+
+  if (!org || !project) {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(org);
+    return `${url.origin}${url.pathname}/${encodeURIComponent(project)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractClipboardFiles(event: ClipboardEvent<HTMLTextAreaElement>) {
+  const files = Array.from(event.clipboardData.files ?? []);
+
+  if (files.length) {
+    return files.map((file, index) => normalizeClipboardFile(file, index));
+  }
+
+  const itemFiles = Array.from(event.clipboardData.items ?? [])
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+
+  return itemFiles.map((file, index) => normalizeClipboardFile(file, index));
+}
+
+function normalizeClipboardFile(file: File, index: number) {
+  if (file.name && file.name !== "image.png") {
+    return file;
+  }
+
+  const extension = mimeTypeToExtension(file.type);
+  return new File([file], `clipboard-${Date.now()}-${index}.${extension}`, {
+    lastModified: Date.now(),
+    type: file.type || "application/octet-stream",
+  });
+}
+
+function mimeTypeToExtension(mimeType: string) {
+  if (mimeType === "image/jpeg") {
+    return "jpg";
+  }
+
+  if (mimeType === "image/webp") {
+    return "webp";
+  }
+
+  if (mimeType === "image/gif") {
+    return "gif";
+  }
+
+  if (mimeType === "application/pdf") {
+    return "pdf";
+  }
+
+  if (mimeType === "text/plain") {
+    return "txt";
+  }
+
+  return "png";
+}
+
+type DiffToken = { type: "same" | "added" | "removed"; value: string };
+
+function tokenizeForDiff(value: string) {
+  return value.split(/\s+/).filter(Boolean);
+}
+
+function pushDiffToken(tokens: DiffToken[], type: DiffToken["type"], value: string) {
+  const last = tokens[tokens.length - 1];
+  if (last && last.type === type) {
+    last.value += ` ${value}`;
+  } else {
+    tokens.push({ type, value });
+  }
+}
+
+function diffWords(before: string, after: string): DiffToken[] {
+  const beforeTokens = tokenizeForDiff(before);
+  const afterTokens = tokenizeForDiff(after);
+  const n = beforeTokens.length;
+  const m = afterTokens.length;
+  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      lcs[i][j] =
+        beforeTokens[i] === afterTokens[j]
+          ? lcs[i + 1][j + 1] + 1
+          : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+
+  const tokens: DiffToken[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (beforeTokens[i] === afterTokens[j]) {
+      pushDiffToken(tokens, "same", beforeTokens[i]);
+      i += 1;
+      j += 1;
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+      pushDiffToken(tokens, "removed", beforeTokens[i]);
+      i += 1;
+    } else {
+      pushDiffToken(tokens, "added", afterTokens[j]);
+      j += 1;
+    }
+  }
+  while (i < n) {
+    pushDiffToken(tokens, "removed", beforeTokens[i]);
+    i += 1;
+  }
+  while (j < m) {
+    pushDiffToken(tokens, "added", afterTokens[j]);
+    j += 1;
+  }
+  return tokens;
+}
+
+function WordDiff({ after, before, mode }: { after: string; before: string; mode: "append" | "replace" }) {
+  const target = mode === "append" && before.trim() ? `${before}\n\n${after}` : after;
+  const tokens = useMemo(() => diffWords(before, target), [before, target]);
+  const hasChanges = tokens.some((token) => token.type !== "same");
+
+  return (
+    <div className="word-diff">
+      {!before.trim() ? (
+        <span className="word-diff-note">New content — no existing section text to compare.</span>
+      ) : !hasChanges ? (
+        <span className="word-diff-note">No wording changes from the current section text.</span>
+      ) : null}
+      <p>
+        {tokens.map((token, index) => (
+          <span key={`${token.type}-${index}`} className={`word-diff-${token.type}`}>
+            {token.value}{" "}
+          </span>
+        ))}
+      </p>
+    </div>
+  );
+}
+
+function formatProposedActionPreview(action: ProposedAction) {
+  if (isWebhookCommentTriageAction(action)) {
+    return "No document change has been drafted yet. Triage this comment with the agent to create a governed proposal.";
+  }
+
+  if (action.payload.documentDraft?.length) {
+    return action.payload.documentDraft.join("\n\n");
+  }
+
+  if (action.payload.body?.length) {
+    return action.payload.body.join("\n\n");
+  }
+
+  if (action.payload.paragraph) {
+    return action.payload.paragraph;
+  }
+
+  if (action.payload.bddDrafts?.length) {
+    return action.payload.bddDrafts
+      .map((draft) =>
+        [
+          draft.feature ? `Feature: ${draft.feature}` : undefined,
+          draft.rule ? `Rule: ${draft.rule}` : undefined,
+          `Scenario: ${draft.scenarioTitle}`,
+          `  Given ${draft.given}`,
+          `  When ${draft.when}`,
+          `  Then ${draft.then}`,
+          draft.tags?.length ? `  Tags: ${draft.tags.map((tag) => `@${tag.replace(/^@+/, "")}`).join(" ")}` : undefined,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      )
+      .join("\n\n");
+  }
+
+  if (action.payload.derivedWorkItemPlan) {
+    const plan = action.payload.derivedWorkItemPlan;
+    return [
+      `${plan.hierarchy} creation plan contains ${plan.workItems.length} new item(s).`,
+      ...plan.workItems.slice(0, 12).map((item) => `${item.type}: ${item.title}`),
+      plan.skippedExisting.length ? `${plan.skippedExisting.length} existing item(s) will be skipped.` : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  if (action.payload.status) {
+    return `Set section status to ${action.payload.status}.`;
+  }
+
+  if (action.payload.visualDrafts?.length) {
+    return action.payload.visualDrafts
+      .map((visual) => `Add ${visual.kind} visual: ${visual.title ?? "Untitled visual"}`)
+      .join("\n");
+  }
+
+  return "No text preview is available for this proposal.";
+}
+
+function formatDerivedPlanSummary(action: ProposedAction) {
+  const plan = action.payload.derivedWorkItemPlan;
+  if (!plan) {
+    return "";
+  }
+  return `${plan.hierarchy}: ${plan.workItems.length} new item(s), ${plan.skippedExisting.length} existing item(s) skipped.`;
+}
+
+function formatActionStatus(action: ProposedAction) {
+  if (action.payload.derivedWorkItemPlan) {
+    return action.payload.derivedWorkItemPlan.publishStatus;
+  }
+  if (action.type === "triage_webhook_comment" && action.payload.commentInteraction?.status === "triaged") {
+    return "triaged";
+  }
+  return action.status;
+}
+
+function formatActionTimestamp(action: ProposedAction) {
+  if (action.appliedAt) {
+    return `Applied ${formatTimestamp(action.appliedAt)}`;
+  }
+  if (action.createdAt) {
+    return `Created ${formatTimestamp(action.createdAt)}`;
+  }
+  return "";
+}
+
+function getActionDocumentId(action: ProposedAction) {
+  return action.payload.documentId ?? action.payload.targetDocumentId;
+}
+
+function getActionSectionId(action: ProposedAction) {
+  return action.payload.sectionId ?? action.payload.targetSectionId;
+}
+
+function isWebhookCommentTriageAction(action: ProposedAction) {
+  return action.type === "triage_webhook_comment";
+}
+
+function upsertGovernedAction(actions: ProposedAction[], action: ProposedAction) {
+  const next = [action, ...actions.filter((item) => item.id !== action.id)];
+  return next.sort((left, right) => {
+    const leftTime = Date.parse(left.createdAt ?? left.appliedAt ?? "");
+    const rightTime = Date.parse(right.createdAt ?? right.appliedAt ?? "");
+    return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
+  });
+}
+
+async function readJsonResponse<T = any>(response: Response): Promise<T> {
+  const text = await response.text();
+
+  if (!text.trim()) {
+    return {} as T;
+  }
+
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return {
+      error: text.slice(0, 500) || `Request failed with status ${response.status}.`,
+    } as T;
+  }
+}
+
+async function readSseStream(
+  body: ReadableStream<Uint8Array>,
+  handlers: {
+    onAction: (action: ProposedAction) => void;
+    onDelta: (delta: string) => void;
+    onDone?: (payload: { messageId?: string; source?: AssistantSource; text?: string }) => void;
+    onError: (error: string) => void;
+  },
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split("\n\n");
+    buffer = events.pop() ?? "";
+
+    for (const rawEvent of events) {
+      const eventName = rawEvent
+        .split("\n")
+        .find((line) => line.startsWith("event:"))
+        ?.slice("event:".length)
+        .trim();
+      const dataLine = rawEvent
+        .split("\n")
+        .find((line) => line.startsWith("data:"))
+        ?.slice("data:".length)
+        .trim();
+
+      if (!eventName || !dataLine) {
+        continue;
+      }
+
+      let data: any;
+      try {
+        data = JSON.parse(dataLine);
+      } catch {
+        handlers.onError("Chat stream returned an invalid event payload.");
+        continue;
+      }
+      if (eventName === "message.delta") {
+        handlers.onDelta(String(data.delta ?? ""));
+      } else if (eventName === "action.proposed") {
+        handlers.onAction(data as ProposedAction);
+      } else if (eventName === "message.done") {
+        handlers.onDone?.(data as { messageId?: string; source?: AssistantSource; text?: string });
+      } else if (eventName === "error") {
+        handlers.onError(String(data.error ?? "Chat stream failed."));
+      }
+    }
+  }
+}
+
+function formatFileSize(size: number) {
+  if (size < 1024) {
+    return `${size} B`;
+  }
+
+  if (size < 1024 * 1024) {
+    return `${(size / 1024).toFixed(1)} KB`;
+  }
+
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatTimestamp(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+function composerPlaceholder(stage: StageKey) {
+  if (stage === "standards") {
+    return "Ask about templates, gates, patterns, or quality rules";
+  }
+
+  if (stage === "business") {
+    return "Ask for BRS/FRS content, eTOM mapping, or SID reference";
+  }
+
+  if (stage === "quality") {
+    return "Ask for QA strategy, test cases, coverage, evidence, or defects";
+  }
+
+  return "Ask for an architecture view, ADR, risk, or target-state impact";
+}
+
+export default App;

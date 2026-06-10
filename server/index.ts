@@ -1,0 +1,1629 @@
+import cors from "@fastify/cors";
+import multipart from "@fastify/multipart";
+import "dotenv/config";
+import Fastify, { type FastifyRequest } from "fastify";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import {
+  AdoClientError,
+  buildCreatePreview,
+  createAdoProject,
+  publishAllToAdo,
+  pullWikiPages,
+  pushAdoTestPlans,
+  pushBoardWorkItems,
+  pushWikiSection,
+  pushWikiPages,
+  resolveAdoProject,
+} from "../ado-client.mjs";
+import {
+  applyFixtureToParsedCurl,
+  assertAllowedBaseUrl,
+  assertPublicHttpTarget,
+  buildRunResult,
+  compareOpenApiDocuments,
+  isIpLiteral,
+  isPrivateOrReservedIp,
+  parseCurl,
+} from "../contract-core.mjs";
+import dns from "node:dns/promises";
+import {
+  buildChatContext,
+  createDatabase,
+  createProject,
+  createQaDefect,
+  createQaTestCase,
+  createQaTestEvidence,
+  createQaTestRun,
+  createUploadRecord,
+  createStandardsDocument,
+  deleteStandardsDocument,
+  generateBddFromRequirements,
+  generateQaFromRequirements,
+  GLOBAL_STANDARDS_SCOPE_ID,
+  getDefaultProjectId,
+  getProject,
+  getQaEvidence,
+  getQaTestRun,
+  getStandardsDocumentFile,
+  getQaWorkbench,
+  getWorkbench,
+  HttpError,
+  createAuditEvent,
+  listAuditEvents,
+  listChatMessages,
+  listStandardsDocuments,
+  listDocuments,
+  listProjects,
+  patchSection,
+  rejectProposedAction,
+  setProjectAdoMetadata,
+  setSectionSyncMetadata,
+  setSectionStatus,
+  upsertAdoRemoteRefs,
+  upsertApiContractState,
+  applyProposedAction,
+  attachSectionReference,
+  createChatSession,
+  createReferenceMaterial,
+  createSectionVersion,
+  createSectionVisual,
+  type AdoRemoteRef,
+  deleteSectionVisual,
+  getSectionVisual,
+  getTraceabilityMap,
+  listReferenceMaterials,
+  listSectionVersions,
+  renderSectionVisual,
+  setQaEvidenceAdoMetadata,
+  setSectionVisualAdoMetadata,
+  updateStandardsDocument,
+  updateProject,
+  updateQaTestCase,
+  updateReferenceMaterial,
+  updateSectionVisual,
+} from "./db.js";
+import { attemptApproval, attemptSectionApproval, validateDocumentGate } from "./governance.js";
+import { assertAdoWebhookSecret, handleAdoWebhook, handleAdoWebhookIntake } from "./ado-webhook.js";
+import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
+import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
+import { createDerivedWorkItemPlanProposal, createDocumentIntakeProposals } from "./workflow-context.js";
+import {
+  DocumentReadinessError,
+  assertDocumentReadyText,
+  validateDocumentReadyText,
+} from "./document-readiness.js";
+import { indexUploadWithOpenAI } from "./openai-files.js";
+import { streamAssistantResponse } from "./openai-service.js";
+import { triageWebhookCommentAction } from "./comment-triage.js";
+import type { ChatContext, ReferenceMaterial, SectionStatus, SectionVisualDraft, StageKey } from "./types.js";
+
+const db = createDatabase();
+const app = Fastify({
+  logger: {
+    level: process.env.LOG_LEVEL ?? "info",
+    redact: ["req.headers.authorization", "req.headers.cookie", "*.Authorization", "*.authorization"],
+  },
+});
+
+const defaultDevOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const configuredCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const corsOrigin = configuredCorsOrigins.includes("*")
+  ? true
+  : configuredCorsOrigins.length
+    ? configuredCorsOrigins
+    : defaultDevOrigins;
+
+await app.register(cors, {
+  origin: corsOrigin,
+});
+await app.register(multipart, {
+  limits: {
+    fileSize: 50 * 1024 * 1024,
+    files: 8,
+  },
+});
+
+function adoClientOptions() {
+  return isAdoMockMode()
+    ? { fetchImpl: createMockAdoFetch(), token: process.env.ADO_PAT ?? "mock-token" }
+    : {};
+}
+
+const QA_EVIDENCE_MAX_BYTES = 25 * 1024 * 1024;
+const QA_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
+  "application/har+json",
+  "application/json",
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/markdown",
+  "text/plain",
+]);
+const QA_EVIDENCE_ALLOWED_EXTENSIONS = new Set([
+  ".har",
+  ".jpeg",
+  ".jpg",
+  ".json",
+  ".md",
+  ".pdf",
+  ".png",
+  ".txt",
+  ".webp",
+]);
+const STANDARDS_DOCUMENT_ALLOWED_MIME_TYPES = new Set([
+  "application/msword",
+  "application/pdf",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]);
+const STANDARDS_DOCUMENT_ALLOWED_EXTENSIONS = new Set([".doc", ".docx", ".pdf", ".ppt", ".pptx"]);
+
+function getMultipartTextField(fields: Record<string, unknown> | undefined, name: string) {
+  const field = fields?.[name] as { value?: unknown } | undefined;
+  return typeof field?.value === "string" ? field.value : undefined;
+}
+
+function normalizeStandardsDocumentCategory(value: unknown): "templates" | "patterns" {
+  return value === "patterns" ? "patterns" : "templates";
+}
+
+function validateStandardsDocumentFile(filename: string, mimetype: string) {
+  const extension = path.extname(filename).toLowerCase();
+  const hasAllowedExtension = STANDARDS_DOCUMENT_ALLOWED_EXTENSIONS.has(extension);
+  const hasAllowedMime = STANDARDS_DOCUMENT_ALLOWED_MIME_TYPES.has(mimetype);
+  if (!hasAllowedExtension && !hasAllowedMime) {
+    throw new HttpError(400, "Standards documents must be PDF, Word, or PowerPoint files.");
+  }
+}
+
+async function storeProjectUpload({
+  file,
+  filename,
+  mimetype,
+  projectId,
+}: {
+  file: NodeJS.ReadableStream;
+  filename: string;
+  mimetype: string;
+  projectId: string;
+}) {
+  const uploadDir = path.resolve(process.cwd(), "data", "uploads", projectId);
+  await fsp.mkdir(uploadDir, { recursive: true });
+  const safeName = path.basename(filename).replace(/[^\w.\- ()]/g, "_");
+  const localPath = path.join(uploadDir, `${Date.now()}-${safeName}`);
+  await pipeline(file, fs.createWriteStream(localPath));
+  const stat = await fsp.stat(localPath);
+  return createUploadRecord(db, {
+    localPath,
+    mimeType: mimetype,
+    originalName: filename,
+    projectId,
+    size: stat.size,
+  });
+}
+
+app.setErrorHandler((error, _request, reply) => {
+  const statusFromError =
+    typeof error === "object" &&
+    error !== null &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number"
+      ? error.statusCode
+      : undefined;
+  const statusCode =
+    error instanceof HttpError
+      ? error.statusCode ?? 500
+      : statusFromError
+        ? statusFromError
+        : 500;
+  const payload: Record<string, unknown> = {
+    error: error instanceof Error ? error.message : "Request failed.",
+  };
+  if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
+    payload.code = error.code;
+  }
+  if (error instanceof DocumentReadinessError) {
+    payload.blockers = error.blockers;
+    payload.documentId = error.documentId;
+    payload.sectionId = error.sectionId;
+  }
+  reply.status(statusCode).send(payload);
+});
+
+app.get("/api/health", async () => ({
+  databasePath: db.path,
+  ok: true,
+  openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
+  timestamp: new Date().toISOString(),
+}));
+
+app.get("/api/projects", async () => ({
+  projects: listProjects(db),
+}));
+
+app.post("/api/projects", async (request) => {
+  const body = request.body as { name?: string } | undefined;
+  const project = createProject(db, body?.name ?? "New Architecture Workbench Project");
+  return { project };
+});
+
+app.patch("/api/projects/:projectId", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const body = (request.body ?? {}) as { currentRole?: string; name?: string };
+  const project = updateProject(db, projectId, {
+    currentRole: body.currentRole,
+    name: body.name,
+  });
+  return { project };
+});
+
+app.post("/api/projects/:projectId/webhooks/ado", async (request, reply) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  assertAdoWebhookSecret(request.headers);
+  const result = handleAdoWebhook(db, projectId, request.body);
+  reply.status(result.statusCode);
+  return result.body;
+});
+
+app.post("/api/webhooks/ado", async (request, reply) => {
+  assertAdoWebhookSecret(request.headers);
+  const result = handleAdoWebhookIntake(db, request.body);
+  reply.status(result.statusCode);
+  return result.body;
+});
+
+app.get("/api/projects/:projectId/workbench", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return getWorkbench(db, projectId);
+});
+
+app.get("/api/projects/:projectId/reference-materials", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const query = (request.query ?? {}) as {
+    documentType?: string;
+    sectionTitle?: string;
+    stage?: StageKey | "all";
+  };
+  return {
+    referenceMaterials: listReferenceMaterials(db, projectId, {
+      documentType: query.documentType,
+      sectionTitle: query.sectionTitle,
+      stage: query.stage,
+    }),
+  };
+});
+
+app.post("/api/projects/:projectId/reference-materials", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { reference: createReferenceMaterial(db, projectId, (request.body ?? {}) as Partial<ReferenceMaterial>) };
+});
+
+app.patch("/api/reference-materials/:referenceId", async (request) => {
+  const { referenceId } = request.params as { referenceId: string };
+  return { reference: updateReferenceMaterial(db, referenceId, (request.body ?? {}) as Partial<ReferenceMaterial>) };
+});
+
+app.post("/api/documents/:documentId/sections/:sectionId/references", async (request) => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  const body = (request.body ?? {}) as { referenceId?: string };
+  if (!body.referenceId) {
+    throw new HttpError(400, "referenceId is required.");
+  }
+  return { sectionReference: attachSectionReference(db, documentId, sectionId, body.referenceId) };
+});
+
+app.post("/api/documents/:documentId/sections/:sectionId/visuals", async (request) => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  return {
+    visual: createSectionVisual(db, {
+      ...((request.body ?? {}) as SectionVisualDraft),
+      documentId,
+      sectionId,
+    }),
+  };
+});
+
+app.patch("/api/section-visuals/:visualId", async (request) => {
+  const { visualId } = request.params as { visualId: string };
+  return { visual: updateSectionVisual(db, visualId, (request.body ?? {}) as Partial<SectionVisualDraft>) };
+});
+
+app.delete("/api/section-visuals/:visualId", async (request) => {
+  const { visualId } = request.params as { visualId: string };
+  return deleteSectionVisual(db, visualId);
+});
+
+app.post("/api/section-visuals/:visualId/render", async (request) => {
+  const { visualId } = request.params as { visualId: string };
+  return { visual: await renderSectionVisual(db, visualId) };
+});
+
+app.get("/api/section-visuals/:visualId/file", async (request, reply) => {
+  const { visualId } = request.params as { visualId: string };
+  const visual = getSectionVisual(db, visualId);
+  if (!visual.localPath) {
+    throw new HttpError(404, "Visual file is not available.");
+  }
+  const resolvedVisualPath = path.resolve(visual.localPath);
+  const visualsRoot = path.resolve(process.cwd(), "data", "visuals");
+  if (!isPathInside(resolvedVisualPath, visualsRoot) || !fs.existsSync(resolvedVisualPath)) {
+    throw new HttpError(404, "Visual file was not found on disk.");
+  }
+  reply.header("Content-Type", visual.renderMimeType || "application/octet-stream");
+  return reply.send(fs.createReadStream(resolvedVisualPath));
+});
+
+app.get("/api/projects/:projectId/traceability-map", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { traceabilityMap: getTraceabilityMap(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/qa", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { qa: getQaWorkbench(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/qa/generate-from-requirements", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const body = (request.body ?? {}) as { actorRole?: string };
+  return { qa: generateQaFromRequirements(db, projectId, body.actorRole ?? "Functional Analyst") };
+});
+
+app.post("/api/projects/:projectId/qa/generate-bdd-from-requirements", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const body = (request.body ?? {}) as { actorRole?: string };
+  return { qa: generateBddFromRequirements(db, projectId, body.actorRole ?? "Functional Analyst") };
+});
+
+app.post("/api/test-cases", async (request) => {
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const projectId = typeof body.projectId === "string" ? body.projectId : getDefaultProjectId(db);
+  const testCase = createQaTestCase(db, projectId, body as never);
+  return { qa: getQaWorkbench(db, projectId), testCase };
+});
+
+app.patch("/api/test-cases/:testCaseId", async (request) => {
+  const { testCaseId } = request.params as { testCaseId: string };
+  const body = (request.body ?? {}) as { projectId?: string };
+  const projectId = body.projectId ?? getDefaultProjectId(db);
+  const testCase = updateQaTestCase(db, testCaseId, body as never);
+  return { qa: getQaWorkbench(db, projectId), testCase };
+});
+
+app.post("/api/test-runs", async (request) => {
+  const body = (request.body ?? {}) as { projectId?: string; testCaseId?: string };
+  if (!body.testCaseId) {
+    throw new HttpError(400, "testCaseId is required.");
+  }
+  const projectId = body.projectId ?? getDefaultProjectId(db);
+  const run = createQaTestRun(db, request.body as never);
+  return { qa: getQaWorkbench(db, projectId), run };
+});
+
+app.post("/api/test-runs/:runId/evidence", async (request) => {
+  const { runId } = request.params as { runId: string };
+  const run = getQaTestRun(db, runId);
+  const fields: Record<string, string> = {};
+  let storedFile:
+    | {
+        fileName: string;
+        fileSize: number;
+        localPath: string;
+        mimeType: string;
+        thumbnailPath?: string;
+      }
+    | undefined;
+
+  const uploadDir = path.resolve(process.cwd(), "data", "qa-evidence", run.projectId, run.id);
+  await fsp.mkdir(uploadDir, { recursive: true });
+
+  for await (const part of request.parts()) {
+    if (part.type !== "file") {
+      fields[part.fieldname] = String(part.value ?? "");
+      continue;
+    }
+
+    if (storedFile) {
+      part.file.resume();
+      throw new HttpError(400, "Only one QA evidence file can be uploaded at a time.");
+    }
+
+    assertAllowedQaEvidenceFile(part.filename, part.mimetype);
+    const safeName = sanitizeEvidenceFileName(part.filename || "qa-evidence");
+    const localPath = path.join(uploadDir, `${Date.now()}-${randomUUID()}-${safeName}`);
+    await pipeline(part.file, fs.createWriteStream(localPath));
+    const stat = await fsp.stat(localPath);
+
+    if (stat.size > QA_EVIDENCE_MAX_BYTES) {
+      await fsp.unlink(localPath).catch(() => undefined);
+      throw new HttpError(413, "QA evidence files are limited to 25 MB each.");
+    }
+
+    storedFile = {
+      fileName: part.filename || safeName,
+      fileSize: stat.size,
+      localPath,
+      mimeType: part.mimetype,
+      thumbnailPath: part.mimetype.startsWith("image/") ? localPath : undefined,
+    };
+  }
+
+  if (!storedFile) {
+    throw new HttpError(400, "QA evidence file is required.");
+  }
+
+  const evidence = createQaTestEvidence(db, {
+    evidenceType: storedFile.mimeType.startsWith("image/") ? "image" : "file",
+    fileName: storedFile.fileName,
+    fileSize: storedFile.fileSize,
+    localPath: storedFile.localPath,
+    mimeType: storedFile.mimeType,
+    notes: fields.notes || `Run-level evidence captured for ${run.environment} ${run.status}.`,
+    projectId: fields.projectId || run.projectId,
+    runId: run.id,
+    testCaseId: run.testCaseId,
+    thumbnailPath: storedFile.thumbnailPath,
+  });
+
+  return { evidence, qa: getQaWorkbench(db, fields.projectId || run.projectId) };
+});
+
+app.post("/api/test-evidence", async (request) => {
+  const body = (request.body ?? {}) as { projectId?: string; testCaseId?: string };
+  if (!body.testCaseId) {
+    throw new HttpError(400, "testCaseId is required.");
+  }
+  const projectId = body.projectId ?? getDefaultProjectId(db);
+  const evidence = createQaTestEvidence(db, request.body as never);
+  return { evidence, qa: getQaWorkbench(db, projectId) };
+});
+
+app.get("/api/test-evidence/:evidenceId/file", async (request, reply) => {
+  const { evidenceId } = request.params as { evidenceId: string };
+  const evidence = getQaEvidence(db, evidenceId);
+  if (!evidence.localPath) {
+    throw new HttpError(404, "QA evidence file is not available.");
+  }
+
+  const localPath = path.resolve(evidence.localPath);
+  const evidenceRoot = path.resolve(process.cwd(), "data", "qa-evidence");
+  if (!isPathInside(localPath, evidenceRoot) || !fs.existsSync(localPath)) {
+    throw new HttpError(404, "QA evidence file was not found on disk.");
+  }
+
+  const stat = await fsp.stat(localPath);
+  reply.header("Content-Length", String(stat.size));
+  reply.header("Content-Type", evidence.mimeType || "application/octet-stream");
+  reply.header("Content-Disposition", `inline; filename="${sanitizeHeaderFileName(evidence.fileName)}"`);
+  return reply.send(fs.createReadStream(localPath));
+});
+
+app.post("/api/defects", async (request) => {
+  const body = (request.body ?? {}) as { projectId?: string; testCaseId?: string };
+  if (!body.testCaseId) {
+    throw new HttpError(400, "testCaseId is required.");
+  }
+  const projectId = body.projectId ?? getDefaultProjectId(db);
+  const defect = createQaDefect(db, request.body as never);
+  return { defect, qa: getQaWorkbench(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/section-versions", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { sectionVersions: listSectionVersions(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/chat/sessions", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  getProject(db, projectId);
+  const body = (request.body ?? {}) as {
+    documentId?: string;
+    sectionId?: string;
+    stageKey?: StageKey;
+    title?: string;
+  };
+  const stageKey = body.stageKey ?? "business";
+  const sessionProjectId = stageKey === "standards" ? GLOBAL_STANDARDS_SCOPE_ID : projectId;
+  const session = createChatSession(db, {
+    documentId: body.documentId,
+    projectId: sessionProjectId,
+    sectionId: body.sectionId,
+    stageKey,
+    title: body.title,
+  });
+  return {
+    messages: listChatMessages(db, String(session.id)),
+    session,
+  };
+});
+
+app.get("/api/chat/sessions/:sessionId/messages", async (request) => {
+  const { sessionId } = request.params as { sessionId: string };
+  return { messages: listChatMessages(db, sessionId) };
+});
+
+app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
+  const { sessionId } = request.params as { sessionId: string };
+  const body = (request.body ?? {}) as {
+    context?: Partial<ChatContext>;
+    prompt?: string;
+  };
+
+  reply.raw.writeHead(200, {
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "X-Accel-Buffering": "no",
+  });
+  reply.hijack();
+
+  const writeEvent = (event: string, data: unknown) => {
+    reply.raw.write(`event: ${event}\n`);
+    reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    await streamAssistantResponse(
+      db,
+      {
+        context: body.context ?? {},
+        prompt: body.prompt ?? "",
+        sessionId,
+      },
+      {
+        onAction: (action) => writeEvent("action.proposed", action),
+        onDelta: (delta) => writeEvent("message.delta", { delta }),
+        onDone: (payload) => writeEvent("message.done", payload),
+      },
+    );
+  } catch (error) {
+    writeEvent("error", {
+      error: error instanceof Error ? error.message : "Chat stream failed.",
+    });
+  } finally {
+    reply.raw.end();
+  }
+});
+
+app.post("/api/chat/actions/:actionId/apply", async (request) => {
+  const { actionId } = request.params as { actionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string; documentId?: string; sectionId?: string };
+  return applyProposedAction(db, actionId, body.actorRole ?? "Functional Analyst", {
+    documentId: body.documentId,
+    sectionId: body.sectionId,
+  });
+});
+
+app.post("/api/chat/actions/:actionId/triage-comment", async (request) => {
+  const { actionId } = request.params as { actionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string };
+  return triageWebhookCommentAction(db, actionId, body.actorRole ?? "Functional Analyst");
+});
+
+app.post("/api/chat/actions/:actionId/reject", async (request) => {
+  const { actionId } = request.params as { actionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string };
+  return rejectProposedAction(db, actionId, body.actorRole ?? "Functional Analyst");
+});
+
+app.patch("/api/documents/:documentId/sections/:sectionId", async (request) => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string; body?: string[] };
+  if (!Array.isArray(body.body)) {
+    throw new HttpError(400, "body must be an array of section paragraphs.");
+  }
+  return {
+    section: patchSection(db, documentId, sectionId, body.body, body.actorRole ?? "Functional Analyst"),
+  };
+});
+
+app.post("/api/documents/:documentId/sections/:sectionId/status", async (request) => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string; status?: SectionStatus };
+  if (!body.status) {
+    throw new HttpError(400, "status is required.");
+  }
+  return {
+    section: setSectionStatus(db, documentId, sectionId, body.status, body.actorRole ?? "Functional Analyst"),
+  };
+});
+
+app.post("/api/documents/:documentId/sections/:sectionId/approvals", async (request, reply) => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  const body = (request.body ?? {}) as {
+    actorRole?: string;
+    comment?: string;
+    decision?: string;
+  };
+  const result = attemptSectionApproval(db, {
+    actorRole: body.actorRole ?? "Functional Analyst",
+    comment: body.comment ?? "",
+    decision: body.decision ?? "approved",
+    documentId,
+    sectionId,
+  });
+  if (!result.validation.pass) {
+    reply.status(409);
+  }
+  const documentReadyBlockers = result.validation.reasons.filter((reason) =>
+    reason.toLowerCase().includes("document-ready"),
+  );
+  return documentReadyBlockers.length
+    ? {
+        ...result,
+        blockers: documentReadyBlockers,
+        code: "document_draft_not_ready",
+        documentId,
+        sectionId,
+      }
+    : result;
+});
+
+app.post("/api/documents/:documentId/approvals", async (request, reply) => {
+  const { documentId } = request.params as { documentId: string };
+  const body = (request.body ?? {}) as { actorRole?: string; decision?: string };
+  const result = attemptApproval(db, {
+    actorRole: body.actorRole ?? "Functional Analyst",
+    decision: body.decision ?? "approved",
+    documentId,
+  });
+  if (!result.validation.pass) {
+    reply.status(409);
+  }
+  return result;
+});
+
+app.get("/api/projects/:projectId/audit-events", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { auditEvents: listAuditEvents(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/uploads", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  getProject(db, projectId);
+  const upload = await request.file();
+
+  if (!upload) {
+    throw new HttpError(400, "Upload file is required.");
+  }
+
+  const record = await storeProjectUpload({
+    file: upload.file,
+    filename: upload.filename,
+    mimetype: upload.mimetype,
+    projectId,
+  });
+  const proposedActions = createDocumentIntakeProposals(db, projectId, record);
+
+  return { proposedActions, upload: record };
+});
+
+app.get("/api/projects/:projectId/uploads", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { uploads: getWorkbench(db, projectId).uploads };
+});
+
+app.post("/api/uploads/:uploadId/index", async (request) => {
+  const { uploadId } = request.params as { uploadId: string };
+  return { upload: await indexUploadWithOpenAI(db, uploadId) };
+});
+
+app.get("/api/projects/:projectId/standards-documents", async (request) => {
+  const query = (request.query ?? {}) as { category?: "templates" | "patterns" };
+  return {
+    standardsDocuments: listStandardsDocuments(
+      db,
+      GLOBAL_STANDARDS_SCOPE_ID,
+      query.category ? normalizeStandardsDocumentCategory(query.category) : undefined,
+    ),
+  };
+});
+
+app.get("/api/standards-documents", async (request) => {
+  const query = (request.query ?? {}) as { category?: "templates" | "patterns" };
+  return {
+    standardsDocuments: listStandardsDocuments(
+      db,
+      GLOBAL_STANDARDS_SCOPE_ID,
+      query.category ? normalizeStandardsDocumentCategory(query.category) : undefined,
+    ),
+  };
+});
+
+async function createGlobalStandardsDocumentFromUpload(request: FastifyRequest) {
+  getProject(db, GLOBAL_STANDARDS_SCOPE_ID);
+  const upload = await request.file();
+
+  if (!upload) {
+    throw new HttpError(400, "Standards document file is required.");
+  }
+
+  validateStandardsDocumentFile(upload.filename, upload.mimetype);
+  const uploadRecord = await storeProjectUpload({
+    file: upload.file,
+    filename: upload.filename,
+    mimetype: upload.mimetype,
+    projectId: GLOBAL_STANDARDS_SCOPE_ID,
+  });
+  const fields = upload.fields as Record<string, unknown> | undefined;
+  const category = normalizeStandardsDocumentCategory(getMultipartTextField(fields, "category"));
+  const title = getMultipartTextField(fields, "title") ?? upload.filename;
+  const description = getMultipartTextField(fields, "description") ?? "";
+  const standardsDocument = createStandardsDocument(db, {
+    category,
+    description,
+    projectId: GLOBAL_STANDARDS_SCOPE_ID,
+    title,
+    uploadId: String(uploadRecord.id),
+  });
+
+  return { standardsDocument };
+}
+
+app.post("/api/projects/:projectId/standards-documents", async (request) => {
+  return createGlobalStandardsDocumentFromUpload(request);
+});
+
+app.post("/api/standards-documents", async (request) => {
+  return createGlobalStandardsDocumentFromUpload(request);
+});
+
+app.patch("/api/standards-documents/:standardsDocumentId", async (request) => {
+  const { standardsDocumentId } = request.params as { standardsDocumentId: string };
+  const body = (request.body ?? {}) as {
+    category?: "templates" | "patterns";
+    description?: string;
+    title?: string;
+  };
+  return {
+    standardsDocument: updateStandardsDocument(db, standardsDocumentId, {
+      category: body.category ? normalizeStandardsDocumentCategory(body.category) : undefined,
+      description: body.description,
+      title: body.title,
+    }),
+  };
+});
+
+app.put("/api/standards-documents/:standardsDocumentId/file", async (request) => {
+  const { standardsDocumentId } = request.params as { standardsDocumentId: string };
+  const current = getStandardsDocumentFile(db, standardsDocumentId).document;
+  const upload = await request.file();
+
+  if (!upload) {
+    throw new HttpError(400, "Replacement standards document file is required.");
+  }
+
+  validateStandardsDocumentFile(upload.filename, upload.mimetype);
+  const uploadRecord = await storeProjectUpload({
+    file: upload.file,
+    filename: upload.filename,
+    mimetype: upload.mimetype,
+    projectId: current.projectId,
+  });
+  const fields = upload.fields as Record<string, unknown> | undefined;
+  const title = getMultipartTextField(fields, "title");
+  const description = getMultipartTextField(fields, "description");
+
+  return {
+    standardsDocument: updateStandardsDocument(db, standardsDocumentId, {
+      description,
+      title,
+      uploadId: String(uploadRecord.id),
+    }),
+  };
+});
+
+app.delete("/api/standards-documents/:standardsDocumentId", async (request) => {
+  const { standardsDocumentId } = request.params as { standardsDocumentId: string };
+  return deleteStandardsDocument(db, standardsDocumentId);
+});
+
+app.get("/api/standards-documents/:standardsDocumentId/file", async (request, reply) => {
+  const { standardsDocumentId } = request.params as { standardsDocumentId: string };
+  const { document, localPath } = getStandardsDocumentFile(db, standardsDocumentId);
+  const resolvedStandardsPath = path.resolve(localPath);
+  const uploadsRoot = path.resolve(process.cwd(), "data", "uploads");
+  if (!isPathInside(resolvedStandardsPath, uploadsRoot) || !fs.existsSync(resolvedStandardsPath)) {
+    throw new HttpError(404, "Standards document file was not found on disk.");
+  }
+  reply.header("Content-Type", document.mimeType || "application/octet-stream");
+  reply.header("Content-Disposition", `inline; filename="${document.fileName.replace(/"/g, "")}"`);
+  return reply.send(fs.createReadStream(resolvedStandardsPath));
+});
+
+app.post("/api/contracts/compare", async (request) => {
+  const body = (request.body ?? {}) as {
+    contract?: Record<string, unknown>;
+    contractId?: string;
+    preprodOpenApi?: unknown;
+    prodOpenApi?: unknown;
+    projectId?: string;
+  };
+  const result = compareOpenApiDocuments(body.preprodOpenApi, body.prodOpenApi);
+  if (body.projectId && body.contractId) {
+    upsertApiContractState(db, {
+      data: body.contract ?? { id: body.contractId },
+      id: body.contractId,
+      parityStatus: result.parityStatus,
+      projectId: body.projectId,
+      riskAccepted: result.parityStatus === "risk accepted",
+    });
+  }
+  return result;
+});
+
+app.post("/api/contracts/run", async (request) => {
+  const body = (request.body ?? {}) as {
+    baseUrl?: string;
+    contractId?: string;
+    curl?: string;
+    environment?: string;
+    fixture?: Record<string, unknown>;
+  };
+  if (!body.baseUrl || !body.baseUrl.trim()) {
+    throw new HttpError(400, "An environment baseUrl is required to run a contract test.");
+  }
+  const allowPrivateHosts = process.env.CONTRACT_RUNNER_ALLOW_PRIVATE_HOSTS === "true";
+  const parsedCurl = parseCurl(body.curl ?? "");
+  const requestWithFixture = applyFixtureToParsedCurl(parsedCurl, body.fixture ?? {});
+  assertAllowedBaseUrl(requestWithFixture.url, body.baseUrl);
+  await assertContractTargetAllowed(requestWithFixture.url, allowPrivateHosts);
+  const start = performance.now();
+  const response = await fetch(requestWithFixture.url, {
+    body: requestWithFixture.body,
+    headers: requestWithFixture.headers,
+    method: requestWithFixture.method,
+    redirect: "manual",
+  });
+  const responseText = await response.text();
+  return buildRunResult({
+    actualStatus: response.status,
+    durationMs: Math.round(performance.now() - start),
+    fixture: body.fixture ?? {},
+    request: requestWithFixture,
+    responseText,
+  });
+});
+
+app.post("/api/risk-evidence", async (request) => {
+  const parts = request.parts();
+  let evidence:
+    | {
+        fileName: string;
+        localPath: string;
+        mimeType: string;
+        receivedBytes: number;
+      }
+    | undefined;
+  const fields: Record<string, string> = {};
+
+  const uploadDir = path.resolve(process.cwd(), "data", "risk-evidence");
+  await fsp.mkdir(uploadDir, { recursive: true });
+
+  for await (const part of parts) {
+    if (part.type === "file") {
+      const safeName = path.basename(part.filename).replace(/[^\w.\- ()]/g, "_");
+      const localPath = path.join(uploadDir, `${Date.now()}-${safeName}`);
+      await pipeline(part.file, fs.createWriteStream(localPath));
+      const stat = await fsp.stat(localPath);
+      evidence = {
+        fileName: part.filename,
+        localPath,
+        mimeType: part.mimetype,
+        receivedBytes: stat.size,
+      };
+    } else {
+      fields[part.fieldname] = String(part.value ?? "");
+    }
+  }
+
+  if (!evidence) {
+    throw new HttpError(400, "Business risk evidence file is required.");
+  }
+
+  const projectId = fields.projectId || getDefaultProjectId(db);
+  const contractId = fields.contractId || `risk-${Date.now()}`;
+  const riskAccepted = Boolean(fields.riskApprover?.trim() && fields.riskRationale?.trim());
+  upsertApiContractState(db, {
+    data: {
+      contractId,
+      evidenceFileName: evidence.fileName,
+      riskApprover: fields.riskApprover,
+      riskRationale: fields.riskRationale,
+    },
+    id: contractId,
+    parityStatus: riskAccepted ? "risk accepted" : "mismatch",
+    projectId,
+    riskAccepted,
+  });
+  return {
+    businessRiskAccepted: riskAccepted,
+    evidenceId: contractId,
+    fileName: evidence.fileName,
+    receivedBytes: evidence.receivedBytes,
+    stored: true,
+    uploadedAt: new Date().toISOString(),
+  };
+});
+
+app.post("/api/ado/projects/resolve", async (request) => {
+  const result = (await resolveAdoProject(request.body)) as Record<string, unknown>;
+  persistAdoResult(request.body, result, result.status === "linked existing" ? "linked existing" : "unlinked");
+  return result;
+});
+
+app.post("/api/ado/projects/search", async (request) =>
+  searchAdoProjectsForWorkbench(
+    request.body as { limit?: number; organizationUrl?: string; query?: string },
+    adoClientOptions(),
+  ),
+);
+
+app.post("/api/ado/projects/pull", async (request) =>
+  pullAdoProjectIntoWorkbench(
+    db,
+    request.body as { organizationUrl?: string; projectId?: string; projectReference?: string },
+    adoClientOptions(),
+  ),
+);
+
+app.post("/api/ado/projects/create-preview", async (request) =>
+  buildCreatePreview(request.body as { processName?: string; projectReference?: string; organizationUrl?: string }),
+);
+
+app.post("/api/ado/projects/create", async (request) => {
+  const result = (await createAdoProject(request.body)) as Record<string, unknown>;
+  persistAdoResult(request.body, result, "linked existing");
+  return result;
+});
+
+app.post("/api/ado/wiki/pull", async (request) => {
+  const result = (await pullWikiPages(request.body)) as Record<string, unknown>;
+  persistAdoResult(request.body, result, "synced");
+  return result;
+});
+
+app.post("/api/ado/wiki/push", async (request) => {
+  enforcePublishGate(request.body);
+  const projectId = resolveProjectIdFromInput(request.body);
+  const payload = await prepareAdoPayloadWithRenderedVisuals(withQaSnapshot(request.body, projectId), projectId);
+  try {
+    const result = (await pushWikiPages(payload)) as Record<string, unknown>;
+    persistAdoResult(request.body, result, "synced");
+    return result;
+  } catch (error) {
+    markVisualAttachmentsFromError(error);
+    throw error;
+  }
+});
+
+app.post("/api/ado/wiki/push-section", async (request) => {
+  const body = (request.body ?? {}) as {
+    documentId?: string;
+    organizationUrl?: string;
+    projectId?: string;
+    projectReference?: string;
+    sectionId?: string;
+  };
+  const projectId = resolveProjectIdFromInput(body);
+  const documents = listDocuments(db, projectId);
+  const document = documents.find((item) => item.id === body.documentId);
+  const section = document?.sections.find((item) => item.id === body.sectionId);
+
+  if (!document || !section || !body.documentId || !body.sectionId) {
+    throw new HttpError(404, "Document section was not found.");
+  }
+
+  if (section.status !== "Approved") {
+    throw new HttpError(409, "Only approved sections can be posted to ADO.");
+  }
+  assertDocumentReadyText(section.body, {
+    documentId: body.documentId,
+    sectionId: body.sectionId,
+    sectionTitle: section.title,
+  });
+
+  try {
+    const prepared = await prepareAdoPayloadWithRenderedVisuals(
+      {
+        documentId: body.documentId,
+        organizationUrl: body.organizationUrl,
+        projectId,
+        projectReference: body.projectReference,
+        sectionId: body.sectionId,
+        snapshot: {
+          documents: [
+            {
+              ...document,
+              sections: [section],
+            },
+          ],
+        },
+      },
+      projectId,
+      { documentId: body.documentId, sectionId: body.sectionId },
+    );
+    const preparedDocuments = (
+      prepared.snapshot && typeof prepared.snapshot === "object" && Array.isArray((prepared.snapshot as Record<string, unknown>).documents)
+        ? ((prepared.snapshot as Record<string, unknown>).documents as typeof documents)
+        : []
+    );
+    const preparedDocument = preparedDocuments.find((item) => item.id === body.documentId) ?? document;
+    const preparedSection = preparedDocument.sections.find((item) => item.id === body.sectionId) ?? section;
+    const mockMode = isAdoMockMode();
+    const publishInput = {
+      document: preparedDocument,
+      generatedAt: new Date().toISOString(),
+      organizationUrl: body.organizationUrl || (mockMode ? "https://dev.azure.com/mock-workbench" : undefined),
+      projectReference: body.projectReference || (mockMode ? "Architecture Workbench Demo" : undefined),
+      publishMode: "section-approved",
+      section: preparedSection,
+    };
+    const result = (await pushWikiSection(
+      publishInput,
+      mockMode ? { fetchImpl: createMockAdoFetch(), token: process.env.ADO_PAT ?? "mock-token" } : {},
+    )) as Record<string, unknown>;
+    const pushedAt = new Date().toISOString();
+    const remoteRefs =
+      result.remoteRefs && typeof result.remoteRefs === "object"
+        ? (result.remoteRefs as Record<string, unknown>)
+        : {};
+    const sectionRef =
+      remoteRefs.sectionPublish && typeof remoteRefs.sectionPublish === "object"
+        ? (remoteRefs.sectionPublish as Record<string, unknown>)
+        : undefined;
+    const sync = setSectionSyncMetadata(db, body.documentId, body.sectionId, {
+      adoPageId: typeof sectionRef?.adoId === "string" ? sectionRef.adoId : String(result.adoId ?? ""),
+      adoPageRestUrl: typeof sectionRef?.restUrl === "string" ? sectionRef.restUrl : String(result.restUrl ?? ""),
+      adoPageWebUrl: typeof sectionRef?.webUrl === "string" ? sectionRef.webUrl : String(result.remoteUrl ?? ""),
+      adoWikiPagePath: String(result.pagePath ?? ""),
+      etag: typeof sectionRef?.etag === "string" ? sectionRef.etag : String(result.etag ?? ""),
+      lastPushedAt: pushedAt,
+      remoteUrl: String(result.remoteUrl ?? ""),
+      syncStatus: result.status === "remote updated" ? "remote updated" : "posted",
+    });
+    createSectionVersion(db, {
+      actorRole: "Functional Analyst",
+      body: section.body,
+      documentId: body.documentId,
+      eventType: "ado_post",
+      sectionId: body.sectionId,
+      status: section.status,
+      summary: `Posted section to ADO wiki page ${String(result.pagePath ?? "")}.`,
+    });
+    createAuditEvent(db, {
+      action: "section.ado.published",
+      actorRole: "Functional Analyst",
+      details: {
+        pagePath: result.pagePath,
+        remoteUrl: result.remoteUrl,
+        sectionTitle: section.title,
+      },
+      projectId,
+      targetId: `${body.documentId}:${body.sectionId}`,
+      targetType: "document_section",
+    });
+    persistAdoResult(body, result, "synced");
+    return {
+      ...result,
+      section: {
+        ...(result.section && typeof result.section === "object" ? (result.section as Record<string, unknown>) : preparedSection),
+        sync,
+      },
+      sync,
+    };
+  } catch (error) {
+    setSectionSyncMetadata(db, body.documentId, body.sectionId, {
+      syncStatus: "post failed",
+    });
+    markVisualAttachmentsFromError(error);
+    throw error;
+  }
+});
+
+app.post("/api/ado/boards/push", async (request) => {
+  enforcePublishGate(request.body);
+  const projectId = resolveProjectIdFromInput(request.body);
+  const payload = await prepareAdoPayloadWithRenderedVisuals(withQaSnapshot(request.body, projectId), projectId);
+  try {
+    const result = (await pushBoardWorkItems(payload)) as Record<string, unknown>;
+    persistAdoResult(request.body, result, "synced");
+    return result;
+  } catch (error) {
+    markVisualAttachmentsFromError(error);
+    throw error;
+  }
+});
+
+app.post("/api/projects/:projectId/ado/work-item-plan", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return createDerivedWorkItemPlanProposal(db, projectId);
+});
+
+app.post("/api/ado/test-plans/push", async (request) => {
+  const body = (request.body ?? {}) as { projectId?: string };
+  const projectId = resolveProjectIdFromInput(body);
+  const payload = await prepareAdoPayloadWithRenderedVisuals({
+    ...body,
+    qa: getQaWorkbench(db, projectId),
+  }, projectId);
+  try {
+    const result = (await pushAdoTestPlans(payload)) as Record<string, unknown>;
+    persistAdoResult(body, result, "synced");
+    return result;
+  } catch (error) {
+    markVisualAttachmentsFromError(error);
+    throw error;
+  }
+});
+
+app.post("/api/ado/sync/publish-all", async (request) => {
+  enforcePublishGate(request.body);
+  const projectId = resolveProjectIdFromInput(request.body);
+  const payload = await prepareAdoPayloadWithRenderedVisuals(withQaSnapshot(request.body, projectId), projectId);
+  try {
+    const result = (await publishAllToAdo(payload)) as Record<string, unknown>;
+    persistAdoResult(request.body, result, "synced");
+    return result;
+  } catch (error) {
+    markVisualAttachmentsFromError(error);
+    throw error;
+  }
+});
+
+app.all("/api/mock/customer-orders", async (request, reply) => {
+  const scenario = String((request.query as { scenario?: string }).scenario ?? "200");
+  if (scenario === "401") {
+    reply.status(401);
+    return { code: "UNAUTHORIZED", message: "Token is missing or invalid." };
+  }
+  if (scenario === "400") {
+    reply.status(400);
+    return { code: "VALIDATION_ERROR", message: "productOfferingId is required." };
+  }
+  if (scenario === "201") {
+    reply.status(201);
+    return { orderId: "ORD-TEST-201", status: "created" };
+  }
+  return { eligible: true, status: "ok" };
+});
+
+function enforcePublishGate(input: unknown) {
+  const projectId = resolveProjectIdFromInput(input);
+  const documents = getWorkbench(db, projectId).documents;
+  const readinessBlockers: string[] = [];
+  let firstBlocked:
+    | {
+        documentId: string;
+        sectionId: string;
+        sectionTitle: string;
+      }
+    | undefined;
+
+  for (const document of documents) {
+    for (const section of document.sections) {
+      if (!section.body.some((paragraph) => paragraph.trim().length > 0)) {
+        continue;
+      }
+      const readiness = validateDocumentReadyText(section.body, {
+        documentId: document.id,
+        sectionId: section.id,
+        sectionTitle: section.title,
+      });
+      for (const blocker of readiness.documentReadyBlockers) {
+        readinessBlockers.push(`${document.title} / ${section.title}: ${blocker}`);
+      }
+      if (!firstBlocked && readiness.documentReadyBlockers.length) {
+        firstBlocked = {
+          documentId: document.id,
+          sectionId: section.id,
+          sectionTitle: section.title,
+        };
+      }
+    }
+  }
+
+  if (readinessBlockers.length) {
+    throw new DocumentReadinessError(
+      {
+        documentId: firstBlocked?.documentId,
+        sectionId: firstBlocked?.sectionId,
+        sectionTitle: firstBlocked?.sectionTitle,
+      },
+      readinessBlockers,
+    );
+  }
+
+  const blocked = documents
+    .map((document) => ({
+      documentId: document.id,
+      title: document.title,
+      validation: validateDocumentGate(db, document.id),
+    }))
+    .filter((item) => !item.validation.pass);
+
+  if (blocked.length) {
+    throw new HttpError(
+      409,
+      `Publish blocked by governance gates: ${blocked
+        .map((item) => `${item.title} (${item.validation.reasons.join("; ")})`)
+        .join(" | ")}`,
+    );
+  }
+}
+
+function withQaSnapshot(input: unknown, projectId: string) {
+  if (!input || typeof input !== "object") {
+    return { qa: getQaWorkbench(db, projectId) };
+  }
+  const body = input as Record<string, unknown>;
+  const snapshot =
+    body.snapshot && typeof body.snapshot === "object"
+      ? { ...(body.snapshot as Record<string, unknown>), qa: getQaWorkbench(db, projectId) }
+      : { qa: getQaWorkbench(db, projectId) };
+  return { ...body, snapshot, qa: getQaWorkbench(db, projectId) };
+}
+
+async function prepareAdoPayloadWithRenderedVisuals(
+  input: unknown,
+  projectId: string,
+  filter?: { documentId?: string; sectionId?: string },
+) {
+  const body = input && typeof input === "object" ? { ...(input as Record<string, unknown>) } : {};
+  const snapshot =
+    body.snapshot && typeof body.snapshot === "object"
+      ? { ...(body.snapshot as Record<string, unknown>) }
+      : {};
+  const sourceDocuments = Array.isArray(snapshot.documents)
+    ? (snapshot.documents as Array<Record<string, unknown>>)
+    : (getWorkbench(db, projectId).documents as unknown as Array<Record<string, unknown>>);
+  const targetVisuals = collectSnapshotVisuals(sourceDocuments, filter);
+
+  for (const visual of targetVisuals) {
+    if (visual.kind === "plantuml" && !visual.adoAttachmentPath) {
+      const rendered = await renderSectionVisual(db, String(visual.id));
+      if (rendered.renderStatus !== "rendered" || !rendered.localPath) {
+        throw new HttpError(
+          409,
+          `PlantUML visual "${rendered.title || visual.title || visual.id}" must be rendered before ADO publishing. Configure PLANTUML_SERVER_URL and render the visual before posting.`,
+        );
+      }
+    }
+    if (visual.kind === "image" && !visual.adoAttachmentPath && !visual.localPath) {
+      throw new HttpError(
+        409,
+        `Image visual "${visual.title || visual.id}" has no uploaded file to publish to ADO.`,
+      );
+    }
+  }
+
+  const refreshedVisualById = new Map(
+    (listDocuments(db, projectId) as unknown as Array<Record<string, unknown>>).flatMap((document) =>
+      (Array.isArray(document.sections) ? document.sections : []).flatMap((section) =>
+        (Array.isArray((section as Record<string, unknown>).visuals)
+          ? ((section as Record<string, unknown>).visuals as Array<Record<string, unknown>>)
+          : []
+        ).map((visual) => [String(visual.id), visual] as const),
+      ),
+    ),
+  );
+  const documents = sourceDocuments.map((document) => ({
+    ...document,
+    sections: (Array.isArray(document.sections) ? document.sections : []).map((section) => ({
+      ...(section as Record<string, unknown>),
+      visuals: (Array.isArray((section as Record<string, unknown>).visuals)
+        ? ((section as Record<string, unknown>).visuals as Array<Record<string, unknown>>)
+        : []
+      ).map((visual) => refreshedVisualById.get(String(visual.id)) ?? visual),
+    })),
+  }));
+
+  return {
+    ...body,
+    snapshot: {
+      ...snapshot,
+      documents,
+    },
+  };
+}
+
+function collectSnapshotVisuals(
+  documents: Array<Record<string, unknown>>,
+  filter?: { documentId?: string; sectionId?: string },
+) {
+  return documents.flatMap((document) => {
+    if (filter?.documentId && document.id !== filter.documentId) {
+      return [];
+    }
+    return (Array.isArray(document.sections) ? document.sections : []).flatMap((section) => {
+      const sectionRecord = section as Record<string, unknown>;
+      if (filter?.sectionId && sectionRecord.id !== filter.sectionId) {
+        return [];
+      }
+      return (Array.isArray(sectionRecord.visuals) ? sectionRecord.visuals : [])
+        .filter((visual): visual is Record<string, unknown> => Boolean(visual && typeof visual === "object"))
+        .filter((visual) => visual.kind === "plantuml" || visual.kind === "image");
+    });
+  });
+}
+
+function assertAllowedQaEvidenceFile(fileName: string | undefined, mimeType: string | undefined) {
+  const extension = path.extname(fileName ?? "").toLowerCase();
+  const normalizedMime = String(mimeType ?? "").toLowerCase();
+  const mimeAllowed = QA_EVIDENCE_ALLOWED_MIME_TYPES.has(normalizedMime);
+  const extensionAllowed = QA_EVIDENCE_ALLOWED_EXTENSIONS.has(extension);
+  const harAllowed = extension === ".har" && (normalizedMime === "application/octet-stream" || normalizedMime === "application/json");
+
+  if (!mimeAllowed && !extensionAllowed && !harAllowed) {
+    throw new HttpError(
+      415,
+      "Unsupported QA evidence file. Allowed: PNG, JPG/JPEG, WebP, PDF, TXT/MD, JSON, and HAR.",
+    );
+  }
+}
+
+function sanitizeEvidenceFileName(fileName: string) {
+  const safeName = path.basename(fileName).replace(/[^\w.\- ()]/g, "_").trim();
+  return safeName || "qa-evidence";
+}
+
+function sanitizeHeaderFileName(fileName: string) {
+  return sanitizeEvidenceFileName(fileName).replace(/"/g, "_");
+}
+
+function isPathInside(candidatePath: string, parentPath: string) {
+  const relativePath = path.relative(parentPath, candidatePath);
+  return Boolean(relativePath) && !relativePath.startsWith("..") && !path.isAbsolute(relativePath);
+}
+
+async function assertContractTargetAllowed(targetUrl: string, allowPrivateHosts: boolean) {
+  let hostname: string;
+  try {
+    ({ hostname } = assertPublicHttpTarget(targetUrl, { allowPrivateHosts }));
+  } catch (error) {
+    throw new HttpError(403, error instanceof Error ? error.message : "Contract target host is not allowed.");
+  }
+
+  if (allowPrivateHosts || isIpLiteral(hostname)) {
+    return;
+  }
+
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await dns.lookup(hostname, { all: true });
+  } catch {
+    throw new HttpError(400, "Could not resolve the contract target host.");
+  }
+
+  if (resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+    throw new HttpError(403, "Contract target resolves to a private or reserved address.");
+  }
+}
+
+function collectEvidenceAttachments(result: Record<string, unknown>) {
+  const direct = Array.isArray(result.evidenceAttachments) ? result.evidenceAttachments : [];
+  const wiki =
+    result.wiki && typeof result.wiki === "object" && Array.isArray((result.wiki as Record<string, unknown>).evidenceAttachments)
+      ? ((result.wiki as Record<string, unknown>).evidenceAttachments as unknown[])
+      : [];
+  return [...direct, ...wiki]
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      adoAttachmentUrl: typeof item.adoAttachmentUrl === "string" ? item.adoAttachmentUrl : undefined,
+      adoWebUrl: typeof item.adoWebUrl === "string" ? item.adoWebUrl : undefined,
+      evidenceId: typeof item.evidenceId === "string" ? item.evidenceId : undefined,
+      status: typeof item.status === "string" ? item.status : undefined,
+    }));
+}
+
+function collectVisualAttachments(result: Record<string, unknown>) {
+  const direct = Array.isArray(result.visualAttachments) ? result.visualAttachments : [];
+  const wiki =
+    result.wiki && typeof result.wiki === "object" && Array.isArray((result.wiki as Record<string, unknown>).visualAttachments)
+      ? ((result.wiki as Record<string, unknown>).visualAttachments as unknown[])
+      : [];
+  const board =
+    result.board && typeof result.board === "object" && Array.isArray((result.board as Record<string, unknown>).visualAttachments)
+      ? ((result.board as Record<string, unknown>).visualAttachments as unknown[])
+      : [];
+  const remote =
+    result.remoteRefs && typeof result.remoteRefs === "object" && Array.isArray((result.remoteRefs as Record<string, unknown>).visualAttachments)
+      ? ((result.remoteRefs as Record<string, unknown>).visualAttachments as unknown[])
+      : [];
+  return [...direct, ...wiki, ...board, ...remote]
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      adoAttachmentPath:
+        typeof item.adoAttachmentPath === "string"
+          ? item.adoAttachmentPath
+          : typeof item.path === "string"
+            ? item.path
+            : undefined,
+      adoAttachmentUrl:
+        typeof item.adoAttachmentUrl === "string"
+          ? item.adoAttachmentUrl
+          : typeof item.restUrl === "string"
+            ? item.restUrl
+            : undefined,
+      adoWebUrl: typeof item.webUrl === "string" ? item.webUrl : undefined,
+      status: typeof item.status === "string" ? item.status : undefined,
+      visualId:
+        typeof item.visualId === "string"
+          ? item.visualId
+          : typeof item.localId === "string"
+            ? item.localId
+            : undefined,
+    }));
+}
+
+function markVisualAttachmentsFromError(error: unknown) {
+  const details = error instanceof AdoClientError && Array.isArray(error.details) ? error.details : [];
+  for (const detail of details) {
+    if (!detail || typeof detail !== "object") {
+      continue;
+    }
+    const visualId =
+      "visualId" in detail && typeof detail.visualId === "string"
+        ? detail.visualId
+        : "localId" in detail && typeof detail.localId === "string"
+          ? detail.localId
+          : undefined;
+    if (visualId) {
+      setSectionVisualAdoMetadata(db, visualId, { adoSyncStatus: "post failed" });
+    }
+  }
+}
+
+function resolveProjectIdFromInput(input: unknown) {
+  if (input && typeof input === "object" && "projectId" in input && typeof input.projectId === "string") {
+    return input.projectId;
+  }
+  return getDefaultProjectId(db);
+}
+
+function persistAdoResult(input: unknown, result: Record<string, unknown>, syncStatus: string) {
+  const projectId = resolveProjectIdFromInput(input);
+  const organizationUrl =
+    typeof result.organizationUrl === "string"
+      ? result.organizationUrl
+      : input && typeof input === "object" && "organizationUrl" in input
+        ? String(input.organizationUrl ?? "")
+        : undefined;
+  const projectReference =
+    typeof result.projectReference === "string"
+      ? result.projectReference
+      : input && typeof input === "object" && "projectReference" in input
+        ? String(input.projectReference ?? "")
+        : undefined;
+  const project =
+    result.project && typeof result.project === "object"
+      ? (result.project as Record<string, unknown>)
+      : undefined;
+  const wiki = result.wiki && typeof result.wiki === "object" ? (result.wiki as Record<string, unknown>) : undefined;
+  const remoteRefs =
+    result.remoteRefs && typeof result.remoteRefs === "object"
+      ? (result.remoteRefs as {
+          bugs?: AdoRemoteRef[];
+          project?: AdoRemoteRef;
+          wiki?: AdoRemoteRef;
+          wikiPages?: AdoRemoteRef[];
+          workItems?: AdoRemoteRef[];
+          testPlans?: AdoRemoteRef[];
+          testSuites?: AdoRemoteRef[];
+          testCases?: AdoRemoteRef[];
+          testRuns?: AdoRemoteRef[];
+          visualAttachments?: AdoRemoteRef[];
+          sectionPublish?: AdoRemoteRef;
+        })
+      : undefined;
+  if (remoteRefs) {
+    upsertAdoRemoteRefs(db, projectId, remoteRefs);
+  }
+  for (const evidenceAttachment of collectEvidenceAttachments(result)) {
+    if (
+      evidenceAttachment.evidenceId &&
+      evidenceAttachment.status !== "post failed" &&
+      (evidenceAttachment.adoAttachmentUrl || evidenceAttachment.adoWebUrl)
+    ) {
+      setQaEvidenceAdoMetadata(db, evidenceAttachment.evidenceId, {
+        adoAttachmentUrl: evidenceAttachment.adoAttachmentUrl,
+        adoWebUrl: evidenceAttachment.adoWebUrl,
+      });
+    }
+  }
+  for (const visualAttachment of collectVisualAttachments(result)) {
+    if (!visualAttachment.visualId) {
+      continue;
+    }
+    setSectionVisualAdoMetadata(db, visualAttachment.visualId, {
+      adoAttachmentPath: visualAttachment.adoAttachmentPath,
+      adoAttachmentUrl: visualAttachment.adoAttachmentUrl ?? visualAttachment.adoWebUrl,
+      adoSyncStatus: visualAttachment.status === "post failed" ? "post failed" : "posted",
+    });
+  }
+  const projectRef = remoteRefs?.project;
+  const wikiRef = remoteRefs?.wiki;
+  setProjectAdoMetadata(db, projectId, {
+    adoOrgUrl: organizationUrl,
+    adoProjectId:
+      typeof projectRef?.adoId === "string"
+        ? projectRef.adoId
+        : typeof project?.id === "string"
+          ? project.id
+          : undefined,
+    adoProjectName:
+      typeof projectRef?.name === "string"
+        ? projectRef.name
+        : typeof project?.name === "string"
+          ? project.name
+          : undefined,
+    adoProjectReference: projectReference,
+    adoProjectRestUrl:
+      typeof projectRef?.restUrl === "string"
+        ? projectRef.restUrl
+        : typeof project?.url === "string"
+          ? project.url
+          : undefined,
+    adoProjectWebUrl: typeof projectRef?.webUrl === "string" ? projectRef.webUrl : undefined,
+    lastAdoSyncAt:
+      typeof projectRef?.lastSyncedAt === "string"
+        ? projectRef.lastSyncedAt
+        : typeof wikiRef?.lastSyncedAt === "string"
+          ? wikiRef.lastSyncedAt
+          : new Date().toISOString(),
+    syncStatus,
+    wikiId:
+      typeof wikiRef?.adoId === "string"
+        ? wikiRef.adoId
+        : typeof wiki?.id === "string"
+          ? wiki.id
+          : undefined,
+    wikiName:
+      typeof wikiRef?.name === "string"
+        ? wikiRef.name
+        : typeof wiki?.name === "string"
+          ? wiki.name
+          : undefined,
+    wikiRestUrl:
+      typeof wikiRef?.restUrl === "string"
+        ? wikiRef.restUrl
+        : typeof wiki?.url === "string"
+          ? wiki.url
+          : undefined,
+    wikiWebUrl: typeof wikiRef?.webUrl === "string" ? wikiRef.webUrl : undefined,
+  });
+}
+
+const port = Number(process.env.API_PORT ?? 5174);
+const host = process.env.API_HOST ?? "0.0.0.0";
+
+try {
+  await app.listen({ host, port });
+} catch (error) {
+  app.log.error(error);
+  process.exit(1);
+}
