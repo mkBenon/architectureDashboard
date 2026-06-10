@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { runAgentLoop } from "./agent/loop.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
@@ -107,146 +108,29 @@ async function streamAssistantGeneration(
     });
     const model = process.env.OPENAI_MODEL || "gpt-5-mini";
     const imageInputs = await buildAttachedImageInputs(db, context);
-    const stream = await client.responses.stream({
-      input: [
-        {
-          content: [{ text: buildSystemPrompt(context), type: "input_text" }],
-          role: "system",
-        },
-        {
-          content: [{ text: prompt, type: "input_text" }, ...imageInputs],
-          role: "user",
-        },
-      ],
-      model,
-      tools: vectorStoreId
-        ? [
-            {
-              type: "file_search",
-              vector_store_ids: [vectorStoreId],
-            },
-          ]
-        : undefined,
-    });
-
-    const streamer = new AssistantMessageStreamer(onDelta);
-    let raw = "";
-    for await (const event of stream) {
-      const candidate = event as { delta?: unknown; type?: unknown };
-      if (candidate.type === "response.output_text.delta" && typeof candidate.delta === "string") {
-        raw += candidate.delta;
-        streamer.push(candidate.delta);
-      }
-    }
-
-    let outputText = raw;
-    try {
-      const finalResponse = (await stream.finalResponse()) as { output_text?: unknown };
-      if (typeof finalResponse.output_text === "string" && finalResponse.output_text) {
-        outputText = finalResponse.output_text;
-      }
-    } catch {
-      // Keep the accumulated streamed text if the final response is unavailable.
-    }
+    const { outputText } = await runAgentLoop(
+      db,
+      {
+        client,
+        context,
+        imageInputs,
+        model,
+        prompt,
+        systemPrompt: buildSystemPrompt(context),
+        vectorStoreId,
+      },
+      {
+        onDelta,
+        onToolEvent: (event) => console.log(`[agent.tool] ${event.name} ${event.ok ? "ok" : "error"}`),
+      },
+    );
 
     const result = finalizeModelResult((outputText || fallback.text).trim(), fallback, sourceMetadata, context);
-    streamer.finish(result.text);
     return { action: result.action, source: "model", text: result.text };
   } catch (error) {
-    console.error("Assistant model streaming failed; using deterministic fallback.", error);
+    console.error("Assistant agent loop failed; using deterministic fallback.", error);
     await streamText(fallback.text, onDelta);
     return { action: fallback.action, source: "fallback", text: fallback.text };
-  }
-}
-
-class AssistantMessageStreamer {
-  private buffer = "";
-  private cursor = 0;
-  private started = false;
-  private finished = false;
-  private escaped = false;
-  private emittedAny = false;
-
-  constructor(private readonly onDelta: (delta: string) => void) {}
-
-  push(chunk: string) {
-    if (this.finished) {
-      return;
-    }
-    this.buffer += chunk;
-
-    if (!this.started) {
-      const keyIndex = this.buffer.indexOf('"assistantMessage"');
-      if (keyIndex === -1) {
-        return;
-      }
-      const colonIndex = this.buffer.indexOf(":", keyIndex + '"assistantMessage"'.length);
-      if (colonIndex === -1) {
-        return;
-      }
-      const quoteIndex = this.buffer.indexOf('"', colonIndex + 1);
-      if (quoteIndex === -1) {
-        return;
-      }
-      this.started = true;
-      this.cursor = quoteIndex + 1;
-    }
-
-    let out = "";
-    while (this.cursor < this.buffer.length) {
-      const ch = this.buffer[this.cursor];
-      this.cursor += 1;
-      if (this.escaped) {
-        out += unescapeJsonChar(ch);
-        this.escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        this.escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        this.finished = true;
-        break;
-      }
-      out += ch;
-    }
-
-    if (out) {
-      this.emittedAny = true;
-      this.onDelta(out);
-    }
-  }
-
-  finish(finalText: string) {
-    if (!this.emittedAny && finalText) {
-      this.onDelta(finalText);
-      this.emittedAny = true;
-    }
-    this.finished = true;
-  }
-}
-
-function unescapeJsonChar(ch: string) {
-  switch (ch) {
-    case "n":
-      return "\n";
-    case "t":
-      return "\t";
-    case "r":
-      return "\r";
-    case "b":
-      return "\b";
-    case "f":
-      return "\f";
-    case '"':
-      return '"';
-    case "\\":
-      return "\\";
-    case "/":
-      return "/";
-    default:
-      return ch;
   }
 }
 
@@ -878,6 +762,7 @@ export function buildSystemPrompt(context: ChatContext) {
     `Always treat the current OpCo as MTN ${opco}. If the user omits the OpCo, assume MTN ${opco}.`,
     `If the user asks for another OpCo, say this workbench is currently configured for MTN ${DEFAULT_OPCO} only, then continue only if the request can be handled for MTN ${DEFAULT_OPCO}.`,
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
+    "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
     "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}]}. Do not wrap the JSON in markdown.",
     "assistantMessage may be conversational and may suggest next steps. documentDraft must be publication-ready section text only.",
     "documentDraft must not include offers, questions, 'If you want', 'I can', headings, duplicate section titles, alternatives, or AI/meta commentary.",

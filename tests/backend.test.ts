@@ -75,6 +75,8 @@ import {
   retargetChatContextForPrompt,
 } from "../server/openai-service.js";
 import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
+import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
   return createDatabase(`file:${path.join(os.tmpdir(), `workbench-${crypto.randomUUID()}.sqlite`)}`);
@@ -1656,4 +1658,57 @@ test("workbench events fire for action lifecycle and inbox lists pending actions
     unsubscribe();
     closeDatabase(db);
   }
+});
+
+test("agent read tools return grounded workbench data and reject unknown tools", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+  const context = { activeStage: "business", opco: "Zambia", projectId } as unknown as ChatContext;
+
+  // Every advertised tool is a read-only function with a JSON-schema parameter object.
+  assert.ok(AGENT_TOOL_DEFINITIONS.length >= 5);
+  for (const tool of AGENT_TOOL_DEFINITIONS) {
+    assert.equal(tool.type, "function");
+    assert.equal(typeof tool.description, "string");
+    assert.equal(isAgentToolName(tool.name), true);
+  }
+
+  const outline = JSON.parse(executeAgentTool(db, context, "list_stage_outline", "{}")) as {
+    documents: Array<{ documentId: string; sections: Array<{ sectionId: string }> }>;
+  };
+  assert.ok(outline.documents.length > 0, "stage outline lists documents");
+  const firstDoc = outline.documents[0];
+  const firstSection = firstDoc.sections[0];
+  assert.ok(firstSection?.sectionId, "documents expose section ids");
+
+  const section = JSON.parse(
+    executeAgentTool(
+      db,
+      context,
+      "read_section",
+      JSON.stringify({ documentId: firstDoc.documentId, sectionId: firstSection.sectionId }),
+    ),
+  ) as { body: string[]; status: string };
+  assert.ok(Array.isArray(section.body), "read_section returns the section body");
+  assert.ok(typeof section.status === "string");
+
+  const refs = JSON.parse(executeAgentTool(db, context, "search_references", JSON.stringify({ query: "eTOM" }))) as {
+    matches: unknown[];
+  };
+  assert.ok(Array.isArray(refs.matches), "search_references returns matches array");
+
+  const qa = JSON.parse(executeAgentTool(db, context, "read_qa_summary", "{}")) as { testCases: unknown[] };
+  assert.ok(Array.isArray(qa.testCases), "read_qa_summary returns test cases");
+
+  const trace = JSON.parse(executeAgentTool(db, context, "get_traceability", "{}")) as { links: unknown[] };
+  assert.ok(Array.isArray(trace.links), "get_traceability returns links");
+
+  const missing = JSON.parse(executeAgentTool(db, context, "read_section", JSON.stringify({ documentId: "nope", sectionId: "nope" })));
+  assert.ok(missing.error, "missing section returns a structured error");
+
+  const unknown = JSON.parse(executeAgentTool(db, context, "no_such_tool", "{}"));
+  assert.ok(unknown.error, "unknown tool returns a structured error");
+  assert.equal(isAgentToolName("no_such_tool"), false);
+
+  closeDatabase(db);
 });
