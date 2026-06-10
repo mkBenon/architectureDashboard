@@ -26,6 +26,7 @@ import {
   FlaskConical,
   GitBranch,
   Image as ImageIcon,
+  Inbox,
   Layers3,
   Library,
   Link2,
@@ -58,6 +59,17 @@ type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering
 type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
 
 type AssistantSource = "model" | "fallback";
+
+const GLOBAL_STANDARDS_PROJECT_ID = "global-standards";
+
+type InboxActionItem = ProposedAction & { projectName?: string };
+
+type WorkbenchLiveEvent = {
+  at?: string;
+  data?: { action?: ProposedAction };
+  projectId?: string;
+  type?: "action.created" | "action.updated" | "webhook.received" | "audit.created" | string;
+};
 
 type ChatMessage = {
   id: number | string;
@@ -1583,6 +1595,8 @@ function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
+  const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [triagingActionIds, setTriagingActionIds] = useState<Set<string>>(new Set());
   const [documentsByStageState, setDocumentsByStageState] = useState(documentsByStage);
   const [sectionStatuses, setSectionStatuses] = useState(initialStatuses);
@@ -1740,6 +1754,18 @@ function App() {
     }
   };
 
+  const loadInbox = async () => {
+    try {
+      const response = await fetch("/api/inbox");
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setInboxActions((result.actions ?? []) as InboxActionItem[]);
+      }
+    } catch {
+      // Inbox refresh failures are non-fatal; the next live event retries.
+    }
+  };
+
   const resetProjectScopedState = () => {
     setChatSessionId("");
     setMessages([
@@ -1837,6 +1863,7 @@ function App() {
       }
       if (event.key === "Escape") {
         setCommandPaletteOpen(false);
+        setInboxOpen(false);
       }
     };
 
@@ -1930,6 +1957,58 @@ function App() {
       cancelled = true;
     };
   }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!backendReady) {
+      return;
+    }
+
+    void loadInbox();
+    let inboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleInboxRefresh = () => {
+      clearTimeout(inboxRefreshTimer);
+      inboxRefreshTimer = setTimeout(() => void loadInbox(), 250);
+    };
+
+    const source = new EventSource("/api/events");
+    const handleWorkbenchEvent = (raw: MessageEvent) => {
+      let event: WorkbenchLiveEvent;
+      try {
+        event = JSON.parse(String(raw.data)) as WorkbenchLiveEvent;
+      } catch {
+        return;
+      }
+
+      const action = event.data?.action;
+      if ((event.type !== "action.created" && event.type !== "action.updated") || !action?.id) {
+        return;
+      }
+
+      scheduleInboxRefresh();
+      const isCurrentScope =
+        event.projectId === backendProjectId || event.projectId === GLOBAL_STANDARDS_PROJECT_ID;
+      if (!isCurrentScope) {
+        return;
+      }
+
+      if (action.status === "pending") {
+        setPendingActions((current) => [action, ...current.filter((item) => item.id !== action.id)]);
+        if (event.type === "action.created" && action.payload?.webhookSource) {
+          setGovernanceMessage(`New pending action from ADO webhook: ${action.title}`);
+        }
+      } else {
+        setPendingActions((current) => current.filter((item) => item.id !== action.id));
+      }
+      setGovernedActions((current) => upsertGovernedAction(current, action));
+    };
+
+    source.addEventListener("workbench", handleWorkbenchEvent);
+    return () => {
+      clearTimeout(inboxRefreshTimer);
+      source.removeEventListener("workbench", handleWorkbenchEvent);
+      source.close();
+    };
+  }, [backendProjectId, backendReady]);
 
   useEffect(() => {
     const firstDocument = documentsByStageState[activeStage][0];
@@ -2259,6 +2338,30 @@ function App() {
       ...current.filter((item) => item.id !== linked.id),
     ]);
     setGovernanceMessage(`Linked reference to section: ${reference.title}`);
+  };
+
+  const openInboxAction = (action: InboxActionItem) => {
+    setInboxOpen(false);
+    const documentId = getActionDocumentId(action);
+    const sectionId = getActionSectionId(action);
+    const targetProjectId =
+      action.projectId && action.projectId !== GLOBAL_STANDARDS_PROJECT_ID ? action.projectId : undefined;
+
+    if (targetProjectId && targetProjectId !== backendProjectId) {
+      setActiveProjectId(targetProjectId);
+    }
+    if (documentId) {
+      const stageWithDocument = (Object.keys(documentsByStageState) as StageKey[]).find((stage) =>
+        documentsByStageState[stage].some((document) => document.id === documentId),
+      );
+      if (stageWithDocument) {
+        setActiveStage(stageWithDocument);
+      }
+      setActiveDocumentId(documentId);
+      if (sectionId) {
+        setSelectedSectionId(sectionId);
+      }
+    }
   };
 
   const sendDraftMessage = () => {
@@ -3472,6 +3575,51 @@ function App() {
           />
 
           <div className="utility-actions">
+            <div className="inbox-wrap">
+              <button
+                className={`utility-button ${inboxOpen ? "active" : ""}`}
+                type="button"
+                onClick={() => setInboxOpen((current) => !current)}
+                title="Pending governed actions across all projects"
+                aria-label={`Open action inbox (${inboxActions.length} pending)`}
+                aria-expanded={inboxOpen}
+              >
+                <Inbox size={17} aria-hidden="true" />
+                Inbox
+                {inboxActions.length > 0 && <span className="inbox-badge">{inboxActions.length}</span>}
+              </button>
+              {inboxOpen && (
+                <div className="inbox-panel" role="dialog" aria-label="Pending action inbox">
+                  <div className="inbox-panel-heading">
+                    <strong>Pending actions</strong>
+                    <span>{inboxActions.length} across all projects</span>
+                  </div>
+                  {inboxActions.length === 0 ? (
+                    <p className="inbox-empty">No pending actions. Webhook and assistant proposals will appear here live.</p>
+                  ) : (
+                    inboxActions.slice(0, 15).map((action) => (
+                      <button
+                        key={action.id}
+                        className="inbox-item"
+                        type="button"
+                        onClick={() => openInboxAction(action)}
+                      >
+                        <span className="inbox-item-title">{action.title}</span>
+                        <span className="inbox-item-meta">
+                          <span className="inbox-item-project">
+                            {action.projectId === GLOBAL_STANDARDS_PROJECT_ID
+                              ? "Global Standards"
+                              : action.projectName || "Workbench project"}
+                          </span>
+                          {action.payload?.webhookSource ? <span className="inbox-item-source">ADO webhook</span> : null}
+                          {action.createdAt ? <span>{formatTimestamp(action.createdAt)}</span> : null}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
             <button
               className="utility-button"
               type="button"

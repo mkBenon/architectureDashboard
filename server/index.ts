@@ -55,6 +55,7 @@ import {
   createAuditEvent,
   listAuditEvents,
   listChatMessages,
+  listInboxActions,
   listStandardsDocuments,
   listDocuments,
   listProjects,
@@ -88,6 +89,7 @@ import {
 } from "./db.js";
 import { attemptApproval, attemptSectionApproval, validateDocumentGate } from "./governance.js";
 import { assertAdoWebhookSecret, handleAdoWebhook, handleAdoWebhookIntake } from "./ado-webhook.js";
+import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
 import { createDerivedWorkItemPlanProposal, createDocumentIntakeProposals } from "./workflow-context.js";
@@ -245,6 +247,39 @@ app.get("/api/health", async () => ({
   openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
   timestamp: new Date().toISOString(),
 }));
+
+app.get("/api/events", async (request, reply) => {
+  reply.raw.writeHead(200, {
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "X-Accel-Buffering": "no",
+  });
+  reply.hijack();
+  reply.raw.write(`event: connected\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+
+  const unsubscribe = subscribeWorkbenchEvents((event) => {
+    reply.raw.write(`event: workbench\ndata: ${JSON.stringify(event)}\n\n`);
+  });
+  const heartbeat = setInterval(() => {
+    reply.raw.write(`: heartbeat ${Date.now()}\n\n`);
+  }, 25000);
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  request.raw.on("close", cleanup);
+  request.raw.on("error", cleanup);
+});
+
+app.get("/api/inbox", async () => {
+  const actions = listInboxActions(db);
+  return {
+    actions,
+    pendingCount: actions.length,
+  };
+});
 
 app.get("/api/projects", async () => ({
   projects: listProjects(db),

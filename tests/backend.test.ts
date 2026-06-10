@@ -30,6 +30,7 @@ import {
   getWorkbench,
   insertProposedAction,
   listAdoRemoteRefs,
+  listInboxActions,
   listProjects,
   listReferenceMaterials,
   listWebhookEvents,
@@ -73,6 +74,7 @@ import {
   normalizeProposedSectionText,
   retargetChatContextForPrompt,
 } from "../server/openai-service.js";
+import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
 
 function tempDb() {
   return createDatabase(`file:${path.join(os.tmpdir(), `workbench-${crypto.randomUUID()}.sqlite`)}`);
@@ -1596,4 +1598,62 @@ test("standards chat context uses the global standards scope", () => {
   assert.equal(context.summary?.documentType, "Standards");
 
   closeDatabase(db);
+});
+
+test("workbench events fire for action lifecycle and inbox lists pending actions across projects", async () => {
+  const db = tempDb();
+  const received: WorkbenchEvent[] = [];
+  const unsubscribe = subscribeWorkbenchEvents((event) => {
+    received.push(event);
+  });
+
+  try {
+    const projectId = getDefaultProjectId(db);
+    const session = createChatSession(db, {
+      documentId: "brs",
+      projectId,
+      sectionId: "exec-summary",
+      stageKey: "business",
+      title: "Events test session",
+    });
+    const action = insertProposedAction(db, {
+      payload: { documentId: "brs", paragraph: "Event bus test paragraph.", sectionId: "exec-summary" },
+      projectId,
+      rationale: "Event bus test.",
+      sessionId: String(session.id),
+      title: "Event bus test action",
+      type: "append_section_paragraph",
+    });
+
+    const inbox = listInboxActions(db);
+    const inboxEntry = inbox.find((item) => item.id === action.id);
+    assert.ok(inboxEntry, "pending action should appear in the inbox");
+    assert.equal(inboxEntry?.status, "pending");
+    assert.ok(inboxEntry?.projectName, "inbox entries carry the project name");
+
+    rejectProposedAction(db, action.id, "Functional Analyst");
+    assert.ok(!listInboxActions(db).some((item) => item.id === action.id), "rejected actions leave the inbox");
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const created = received.find(
+      (event) => event.type === "action.created" && (event.data.action as { id?: string })?.id === action.id,
+    );
+    assert.ok(created, "action.created event should fire");
+    assert.equal(created?.projectId, projectId);
+
+    const updated = received.find(
+      (event) => event.type === "action.updated" && (event.data.action as { id?: string })?.id === action.id,
+    );
+    assert.ok(updated, "action.updated event should fire on reject");
+    assert.equal((updated?.data.action as { status?: string })?.status, "rejected");
+
+    assert.ok(
+      received.some((event) => event.type === "audit.created" && event.projectId === projectId),
+      "audit.created events should fire",
+    );
+  } finally {
+    unsubscribe();
+    closeDatabase(db);
+  }
 });

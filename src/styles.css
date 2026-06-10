@@ -287,6 +287,108 @@ button {
   background: var(--chip);
 }
 
+.inbox-wrap {
+  position: relative;
+}
+
+.inbox-wrap .utility-button {
+  height: 100%;
+}
+
+.inbox-badge {
+  background: var(--accent);
+  border-radius: 999px;
+  color: var(--accent-contrast);
+  font-size: 0.66rem;
+  font-weight: 900;
+  line-height: 1;
+  min-width: 18px;
+  padding: 3px 5px;
+  text-align: center;
+}
+
+.inbox-panel {
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.2);
+  display: grid;
+  gap: 6px;
+  max-height: 430px;
+  overflow-y: auto;
+  padding: 10px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 360px;
+  z-index: 60;
+}
+
+.inbox-panel-heading {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.inbox-panel-heading strong {
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.inbox-panel-heading span {
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.inbox-empty {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin: 4px 0;
+}
+
+.inbox-item {
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  padding: 8px 9px;
+  text-align: left;
+}
+
+.inbox-item:hover {
+  border-color: var(--accent);
+}
+
+.inbox-item-title {
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.inbox-item-meta {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.66rem;
+  gap: 8px;
+}
+
+.inbox-item-project {
+  font-weight: 800;
+}
+
+.inbox-item-source {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 999px;
+  color: var(--text);
+  font-weight: 800;
+  padding: 1px 7px;
+}
+
 .project-context {
   min-width: 0;
   position: relative;

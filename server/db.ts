@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { documentsSeed, projectSeed } from "./seed.js";
+import { publishWorkbenchEvent } from "./events.js";
 import {
   assertDocumentReadyText,
   markPayloadDocumentReadiness,
@@ -1001,7 +1002,7 @@ export function insertProposedAction(
       (id, project_id, session_id, message_id, type, title, rationale, payload_json, status, created_at)
      values (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
   ).run(id, projectId, sessionId, messageId ?? null, type, title, rationale, json(enrichedPayload), now);
-  return {
+  const action: ProposedAction = {
     createdAt: now,
     id,
     payload: enrichedPayload,
@@ -1012,6 +1013,8 @@ export function insertProposedAction(
     title,
     type,
   };
+  publishWorkbenchEvent({ data: { action }, projectId, type: "action.created" });
+  return action;
 }
 
 export function listPendingActions(db: WorkbenchDb, projectId: string) {
@@ -1024,6 +1027,24 @@ export function listPendingActions(db: WorkbenchDb, projectId: string) {
        order by created_at desc`,
     )
     .all(...projectIds) as Array<Record<string, unknown>>).map(mapActionRow);
+}
+
+export type InboxAction = ProposedAction & { projectName: string };
+
+export function listInboxActions(db: WorkbenchDb, limit = 100): InboxAction[] {
+  return (db
+    .prepare(
+      `select pa.*, p.name as project_name
+       from proposed_actions pa
+       join projects p on p.id = pa.project_id
+       where pa.status = 'pending'
+       order by pa.created_at desc
+       limit ?`,
+    )
+    .all(limit) as Array<Record<string, unknown>>).map((row) => ({
+    ...mapActionRow(row),
+    projectName: String(row.project_name ?? ""),
+  }));
 }
 
 export function listGovernedActions(db: WorkbenchDb, projectId: string, limit = 50) {
@@ -1173,8 +1194,14 @@ export function applyProposedAction(
     targetId: actionId,
     targetType: "proposed_action",
   });
+  const appliedAction = { ...action, appliedAt: now, payload: appliedPayload, status: "applied" as ActionStatus };
+  publishWorkbenchEvent({
+    data: { action: appliedAction },
+    projectId: String(action.projectId),
+    type: "action.updated",
+  });
   return {
-    action: { ...action, appliedAt: now, payload: appliedPayload, status: "applied" as ActionStatus },
+    action: appliedAction,
     updatedQa,
     updatedSection,
     updatedVisuals,
@@ -1208,7 +1235,13 @@ export function rejectProposedAction(db: WorkbenchDb, actionId: string, actorRol
     targetId: actionId,
     targetType: "proposed_action",
   });
-  return { action: { ...action, appliedAt: now, status: "rejected" as ActionStatus } };
+  const rejectedAction = { ...action, appliedAt: now, status: "rejected" as ActionStatus };
+  publishWorkbenchEvent({
+    data: { action: rejectedAction },
+    projectId: String(action.projectId),
+    type: "action.updated",
+  });
+  return { action: rejectedAction };
 }
 
 export function markWebhookCommentTriaged(
@@ -1260,12 +1293,18 @@ export function markWebhookCommentTriaged(
     targetType: "proposed_action",
   });
 
-  return {
+  const triagedAction = {
     ...action,
     appliedAt: triagedAt,
     payload,
     status: "applied" as ActionStatus,
   };
+  publishWorkbenchEvent({
+    data: { action: triagedAction },
+    projectId: String(action.projectId),
+    type: "action.updated",
+  });
+  return triagedAction;
 }
 
 export function getProposedAction(db: WorkbenchDb, actionId: string): ProposedAction {
@@ -2821,7 +2860,9 @@ export function createAuditEvent(
       (id, project_id, actor_role, action, target_type, target_id, details_json, created_at)
      values (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, projectId, actorRole, action, targetType, targetId, json(details), now);
-  return { action, actorRole, createdAt: now, details, id, projectId, targetId, targetType };
+  const auditEvent = { action, actorRole, createdAt: now, details, id, projectId, targetId, targetType };
+  publishWorkbenchEvent({ data: { auditEvent }, projectId, type: "audit.created" });
+  return auditEvent;
 }
 
 export function listAuditEvents(db: WorkbenchDb, projectId: string, limit = 100) {
@@ -2889,7 +2930,9 @@ export function insertWebhookEvent(
     targetType: "webhook_event",
   });
 
-  return { duplicate: false, event: getWebhookEvent(db, id) };
+  const event = getWebhookEvent(db, id);
+  publishWorkbenchEvent({ data: { webhookEvent: event }, projectId: input.projectId, type: "webhook.received" });
+  return { duplicate: false, event };
 }
 
 export function updateWebhookEventResult(
