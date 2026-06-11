@@ -281,6 +281,42 @@ describe("ado client helpers", () => {
     assert.equal(result.projects[1].id, "order-governance");
   });
 
+  it("matches projects regardless of separator style or token order in the query", async () => {
+    const fetchImpl = async () =>
+      jsonResponse(200, {
+        count: 2,
+        value: [
+          {
+            id: "8ed6ee19-e6a3-4b7f-bfe2-6e0c6c61b23e",
+            name: "Agentic MTN",
+            state: "wellFormed",
+            url: "https://dev.azure.com/kenteio/_apis/projects/8ed6ee19",
+          },
+          {
+            id: "project-2",
+            name: "Mobile Self Service",
+            state: "wellFormed",
+            url: "https://dev.azure.com/kenteio/_apis/projects/project-2",
+          },
+        ],
+      });
+
+    for (const query of ["Agentic-MTN", "agentic_mtn", "MTN agentic", "AGENTIC  MTN"]) {
+      const result = await searchAdoProjects(
+        { organizationUrl: "https://dev.azure.com/kenteio", query },
+        { fetchImpl, token: "server-token" },
+      );
+      assert.equal(result.projects.length, 1, `query "${query}" should match Agentic MTN`);
+      assert.equal(result.projects[0].name, "Agentic MTN");
+    }
+
+    const noMatch = await searchAdoProjects(
+      { organizationUrl: "https://dev.azure.com/kenteio", query: "agentic billing" },
+      { fetchImpl, token: "server-token" },
+    );
+    assert.equal(noMatch.projects.length, 0, "all query tokens must match");
+  });
+
   it("returns listed ADO projects for an empty search up to the requested limit", async () => {
     const result = await searchAdoProjects(
       {

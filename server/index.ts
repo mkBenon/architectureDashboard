@@ -1041,12 +1041,13 @@ app.post("/api/ado/projects/resolve", async (request) => {
   return result;
 });
 
-app.post("/api/ado/projects/search", async (request) =>
-  searchAdoProjectsForWorkbench(
+app.post("/api/ado/projects/search", async (request) => {
+  const result = await searchAdoProjectsForWorkbench(
     request.body as { limit?: number; organizationUrl?: string; query?: string },
     adoClientOptions(),
-  ),
-);
+  );
+  return { ...result, mockMode: isAdoMockMode() };
+});
 
 app.post("/api/ado/projects/pull", async (request) =>
   pullAdoProjectIntoWorkbench(

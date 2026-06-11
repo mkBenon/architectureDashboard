@@ -303,9 +303,18 @@ export async function resolveAdoProject(input, clientOptions = {}) {
   }
 }
 
+function normalizeForProjectMatch(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 export async function searchAdoProjects(input = {}, clientOptions = {}) {
   const client = buildClientFromInput(input, clientOptions);
-  const query = String(input.query ?? "").trim().toLowerCase();
+  // Separator-insensitive token match: "Agentic-MTN" or "agentic_mtn" must find
+  // the ADO project named "Agentic MTN".
+  const queryTokens = normalizeForProjectMatch(input.query).split(" ").filter(Boolean);
   const limit = clampLimit(input.limit, 25, 100);
   const pageSize = Math.min(Math.max(limit, 25), 100);
   const collected = [];
@@ -329,12 +338,13 @@ export async function searchAdoProjects(input = {}, clientOptions = {}) {
   const projects = collected
     .map((project) => normalizeAdoProject(project, client.organizationUrl))
     .filter((project) => {
-      if (!query) {
+      if (!queryTokens.length) {
         return true;
       }
-      return [project.id, project.name, project.description]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(query));
+      const haystack = normalizeForProjectMatch(
+        [project.id, project.name, project.description].filter(Boolean).join(" "),
+      );
+      return queryTokens.every((token) => haystack.includes(token));
     })
     .slice(0, limit);
 

@@ -2981,11 +2981,14 @@ function App() {
         query: adoProjectSearchQuery,
       });
       const projects = (result.projects ?? []) as AdoProjectSearchResult[];
+      const mockNote = result.mockMode
+        ? " ADO mock mode is active (ADO_MOCK_MODE=true) — results come from the local mock catalog, not your real organization."
+        : "";
       setAdoProjectSearchResults(projects);
       setAdoProjectSearchMessage(
         projects.length
-          ? `Found ${projects.length} ADO project${projects.length === 1 ? "" : "s"}.`
-          : "No ADO projects matched that search.",
+          ? `Found ${projects.length} ADO project${projects.length === 1 ? "" : "s"}.${mockNote}`
+          : `No ADO projects matched that search.${mockNote}`,
       );
     } catch (error) {
       setAdoProjectSearchResults([]);
