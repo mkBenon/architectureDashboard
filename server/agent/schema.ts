@@ -127,6 +127,16 @@ function extractTopLevelJsonObjects(text: string): string[] {
   return objects;
 }
 
+// An answer with no draft, BDD, or visual content is advice/coaching only —
+// the assistant message stands alone and no proposal should be created.
+export function isAdviceOnlyAnswer(answer: AssistantAnswer) {
+  return (
+    !answer.documentDraft.some((paragraph) => paragraph.trim()) &&
+    answer.bddDrafts.length === 0 &&
+    answer.visualDrafts.length === 0
+  );
+}
+
 export function clampConfidence(value: number) {
   if (!Number.isFinite(value)) {
     return 0;

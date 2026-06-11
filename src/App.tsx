@@ -2387,6 +2387,34 @@ function App() {
     }
   };
 
+  const deleteLocalProject = async (project: LocalProject) => {
+    const confirmed = window.confirm(
+      `Delete project "${project.name}" permanently?\n\nThis removes its documents, sections, QA artifacts, governed actions, uploads, and audit history. This cannot be undone.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    setProjectBusyAction("delete");
+    try {
+      const response = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not delete project.");
+      }
+      setLocalProjects((current) => current.filter((item) => item.id !== project.id));
+      setProjectMessage(`Deleted project: ${project.name}.`);
+      if (project.id === backendProjectId || project.id === activeProjectId) {
+        setActiveProjectId("default-project");
+        setBackendProjectId("default-project");
+      }
+      void loadLocalProjects();
+    } catch (error) {
+      setProjectMessage(error instanceof Error ? error.message : "Could not delete project.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
   const renameCurrentProject = async () => {
     const currentName = currentProject?.name ?? "Workbench Project";
     const name = window.prompt("Rename local workbench project", currentName)?.trim();
@@ -3764,6 +3792,7 @@ function App() {
             onCreateProject={createLocalProject}
             onAdoOrganizationUrlChange={setAdoOrganizationUrl}
             onAdoProjectSearchQueryChange={setAdoProjectSearchQuery}
+            onDeleteProject={deleteLocalProject}
             onNewProjectNameChange={setNewProjectName}
             onPullAdoProject={pullAdoProjectFromSwitcher}
             onRenameProject={renameCurrentProject}
@@ -4983,6 +5012,7 @@ function ProjectContextControl({
   onAdoOrganizationUrlChange,
   onAdoProjectSearchQueryChange,
   onCreateProject,
+  onDeleteProject,
   onNewProjectNameChange,
   onPullAdoProject,
   onRenameProject,
@@ -5004,6 +5034,7 @@ function ProjectContextControl({
   onAdoOrganizationUrlChange: (value: string) => void;
   onAdoProjectSearchQueryChange: (value: string) => void;
   onCreateProject: () => void;
+  onDeleteProject: (project: LocalProject) => void;
   onNewProjectNameChange: (value: string) => void;
   onPullAdoProject: (project: AdoProjectSearchResult) => void;
   onRenameProject: () => void;
@@ -5060,23 +5091,35 @@ function ProjectContextControl({
             {projects.map((project) => {
               const isActive = project.id === activeProjectId || project.id === currentProject?.id;
               return (
-                <button
-                  key={project.id}
-                  className={`project-row ${isActive ? "active" : ""}`}
-                  type="button"
-                  onClick={() => onSwitchProject(project.id)}
-                  disabled={isActive}
-                >
-                  <span>
-                    <strong>{project.name}</strong>
-                    <em>
-                      {project.ado_project_name || project.ado_project_reference
-                        ? `ADO linked · ${project.ado_project_name ?? project.ado_project_reference}`
-                        : "Local draft only"}
-                    </em>
-                  </span>
-                  <small>{project.updated_at ? formatTimestamp(project.updated_at) : "New"}</small>
-                </button>
+                <div key={project.id} className="project-row-wrap">
+                  <button
+                    className={`project-row ${isActive ? "active" : ""}`}
+                    type="button"
+                    onClick={() => onSwitchProject(project.id)}
+                    disabled={isActive}
+                  >
+                    <span>
+                      <strong>{project.name}</strong>
+                      <em>
+                        {project.ado_project_name || project.ado_project_reference
+                          ? `ADO linked · ${project.ado_project_name ?? project.ado_project_reference}`
+                          : "Local draft only"}
+                      </em>
+                    </span>
+                    <small>{project.updated_at ? formatTimestamp(project.updated_at) : "New"}</small>
+                  </button>
+                  {project.id !== "default-project" && (
+                    <button
+                      className="project-delete-button"
+                      type="button"
+                      title={`Delete ${project.name} permanently (documents, QA, actions, uploads)`}
+                      aria-label={`Delete project ${project.name}`}
+                      onClick={() => onDeleteProject(project)}
+                    >
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

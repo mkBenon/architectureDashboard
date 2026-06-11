@@ -617,6 +617,35 @@ button {
   overflow-wrap: anywhere;
 }
 
+.project-row-wrap {
+  align-items: stretch;
+  display: flex;
+  gap: 6px;
+}
+
+.project-row-wrap .project-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-delete-button {
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  padding: 0 9px;
+}
+
+.project-delete-button:hover {
+  background: color-mix(in srgb, #d2222d 12%, transparent);
+  border-color: color-mix(in srgb, #d2222d 55%, transparent);
+  color: #d2222d;
+}
+
 .project-row {
   align-items: center;
   background: var(--surface);

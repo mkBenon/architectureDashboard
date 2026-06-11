@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop } from "./agent/loop.js";
-import { clampConfidence, parseAssistantAnswer } from "./agent/schema.js";
+import { clampConfidence, isAdviceOnlyAnswer, parseAssistantAnswer } from "./agent/schema.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
@@ -70,21 +70,23 @@ export async function streamAssistantResponse(
     sessionId,
     text,
   });
-  const action = insertProposedAction(db, {
-    messageId: assistantMessage.id,
-    payload: actionDraft.payload,
-    projectId,
-    rationale: actionDraft.rationale,
-    sessionId,
-    title: actionDraft.title,
-    type: actionDraft.type,
-  });
-  const autoApplied = maybeAutoApplyAgentAction(
-    db,
-    action,
-    chatContext.currentRole ?? chatContext.role,
-  );
-  callbacks.onAction(autoApplied ? autoApplied.action : action);
+  if (actionDraft) {
+    const action = insertProposedAction(db, {
+      messageId: assistantMessage.id,
+      payload: actionDraft.payload,
+      projectId,
+      rationale: actionDraft.rationale,
+      sessionId,
+      title: actionDraft.title,
+      type: actionDraft.type,
+    });
+    const autoApplied = maybeAutoApplyAgentAction(
+      db,
+      action,
+      chatContext.currentRole ?? chatContext.role,
+    );
+    callbacks.onAction(autoApplied ? autoApplied.action : action);
+  }
   callbacks.onDone({ messageId: assistantMessage.id, source, text });
 }
 
@@ -94,7 +96,7 @@ async function streamAssistantGeneration(
   context: ChatContext,
   onDelta: (delta: string) => void,
 ): Promise<{
-  action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   source: AssistantSource;
   text: string;
 }> {
@@ -201,7 +203,13 @@ export async function generateAssistantText(
       "output_text" in response && typeof response.output_text === "string"
         ? response.output_text
         : fallback.text;
-    return finalizeModelResult(outputText, fallback, sourceMetadata, context);
+    const result = finalizeModelResult(outputText, fallback, sourceMetadata, context);
+    // Callers of this non-streaming path (webhook comment triage) require a
+    // drafted proposal; substitute the deterministic draft for advice-only answers.
+    if (!result.action) {
+      return { action: fallback.action, text: result.text };
+    }
+    return { action: result.action, text: result.text };
   } catch {
     return fallback;
   }
@@ -234,10 +242,18 @@ function finalizeModelResult(
   sourceMetadata: ReturnType<typeof buildSourceMetadata>,
   context: ChatContext,
 ): {
-  action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   text: string;
 } {
   const structured = parseAssistantAnswer(outputText);
+
+  // Advice/coaching turns (reviews, questions, assessments) carry their whole
+  // answer in assistantMessage. No proposal is created — guidance is not
+  // document content and must never be appliable.
+  if (structured && isAdviceOnlyAnswer(structured)) {
+    return { text: structured.assistantMessage.trim() || fallback.text };
+  }
+
   const parsedOutput = structured
     ? {
         assistantMessage: structured.assistantMessage.trim(),
@@ -261,9 +277,13 @@ function finalizeModelResult(
     context,
   );
   const hasBddDrafts = bddDrafts.length > 0;
+  // With a schema-valid answer, only its documentDraft is ever document text;
+  // raw output is a draft source solely on the lenient (non-structured) path.
   const rawDraftText =
     hasBddDrafts
       ? ""
+      : structured
+      ? parsedOutput.documentDraft.join("\n\n")
       : parsedOutput.documentDraft.length || fallback.action.type !== "add_section_visuals"
       ? parsedOutput.documentDraft.length
         ? parsedOutput.documentDraft.join("\n\n")
@@ -827,6 +847,7 @@ export function buildSystemPrompt(context: ChatContext) {
     "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
     "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
     "assistantMessage may be conversational and may suggest next steps. documentDraft must be publication-ready section text only.",
+    "If the user asks a question or requests a review, assessment, or status check rather than document content, put the complete answer in assistantMessage and return documentDraft, visualDrafts, and bddDrafts all empty — no proposal card will be created for advice-only answers. Never put guidance, checklists of missing information, or instructions to the document owner into documentDraft.",
     "documentDraft must not include offers, questions, 'If you want', 'I can', headings, duplicate section titles, alternatives, or AI/meta commentary.",
     "If the user asks for alternatives, put alternatives in assistantMessage and put one recommended final version in documentDraft.",
     "If the user asks for a PlantUML, Mermaid, sequence, flow, actor, or persona diagram, include it in visualDrafts and do not put diagram source into documentDraft unless the user explicitly asks for source text as prose.",

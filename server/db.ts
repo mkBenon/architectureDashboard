@@ -496,7 +496,9 @@ export function createProject(db: WorkbenchDb, name: string) {
     insert.run(id, name.trim() || "New Architecture Workbench Project", "Functional Analyst", now, now);
     insertSeedDocuments(db, id, projectDocumentSeeds, now);
     insertSeedTraceabilityLinks(db, id);
-    insertSeedQaArtifacts(db, id, now);
+    // New projects start with an empty QA workbench; demo QA artifacts (bundle
+    // purchase scenarios, the seeded parity defect) belong to the default demo
+    // workspace only. "Generate from FRS" builds the real coverage.
     createAuditEvent(db, {
       action: "project.created",
       actorRole: "Functional Analyst",
@@ -643,9 +645,31 @@ function markProjectSectionsAsIntakePlaceholders(
   });
 }
 
-function clearSeedQaArtifacts(db: WorkbenchDb, projectId: string) {
-  db.prepare("delete from test_scenarios where project_id = ?").run(projectId);
-  db.prepare("delete from qa_gate_results where project_id = ?").run(projectId);
+const SEED_QA_SCENARIO_IDS = ["scenario-fr-001", "scenario-fr-002", "scenario-fr-003"];
+const SEED_QA_TEST_CASE_IDS = [
+  "tc-fr-001-balance-success",
+  "tc-fr-002-bundle-created",
+  "tc-fr-003-ticket-created",
+];
+const SEED_QA_GATE_IDS = ["qa-gate-initial"];
+
+// Removes only the demo QA seed rows (scenarios, cases and their cascaded
+// steps/data/runs/evidence/defects, and the seeded gate result). Artifacts
+// generated from real project requirements are untouched.
+export function clearSeedQaArtifacts(db: WorkbenchDb, projectId: string) {
+  const scoped = (id: string) => scopedProjectArtifactId(projectId, id);
+  const tx = db.transaction(() => {
+    for (const id of SEED_QA_TEST_CASE_IDS) {
+      db.prepare("delete from test_cases where project_id = ? and id = ?").run(projectId, scoped(id));
+    }
+    for (const id of SEED_QA_SCENARIO_IDS) {
+      db.prepare("delete from test_scenarios where project_id = ? and id = ?").run(projectId, scoped(id));
+    }
+    for (const id of SEED_QA_GATE_IDS) {
+      db.prepare("delete from qa_gate_results where project_id = ? and id = ?").run(projectId, scoped(id));
+    }
+  });
+  tx();
   createAuditEvent(db, {
     action: "project.intake.qa_seed_cleared",
     actorRole: "Webhook",
@@ -687,6 +711,35 @@ export function updateProject(
     targetType: "project",
   });
   return getProject(db, projectId);
+}
+
+export function deleteProject(db: WorkbenchDb, projectId: string) {
+  if (projectId === GLOBAL_STANDARDS_SCOPE_ID) {
+    throw new HttpError(400, "The global standards scope cannot be deleted.");
+  }
+  if (projectId === getDefaultProjectId(db) || projectId === projectSeed.id) {
+    throw new HttpError(400, "The default demo workspace cannot be deleted.");
+  }
+  const project = getProject(db, projectId);
+  const name = String(project.name ?? projectId);
+
+  // All project-scoped tables reference projects(id) with ON DELETE CASCADE,
+  // and the connection enforces foreign keys (createDatabase).
+  db.prepare("delete from projects where id = ?").run(projectId);
+
+  for (const dir of ["uploads", "visuals", "qa-evidence"]) {
+    fs.rmSync(path.resolve(process.cwd(), "data", dir, projectId), { force: true, recursive: true });
+  }
+
+  createAuditEvent(db, {
+    action: "project.deleted",
+    actorRole: "Workbench",
+    details: { deletedProjectId: projectId, name },
+    projectId: getDefaultProjectId(db),
+    targetId: projectId,
+    targetType: "project",
+  });
+  return { deleted: true, id: projectId, name };
 }
 
 export function getProject(db: WorkbenchDb, projectId = getDefaultProjectId(db)) {
@@ -4032,7 +4085,9 @@ export function reconcileSeedDocuments(db: WorkbenchDb) {
   const tx = db.transaction(() => {
     for (const project of projects) {
       insertSeedTraceabilityLinks(db, project.id);
-      insertSeedQaArtifacts(db, project.id, now);
+      // Demo QA artifacts are reconciled separately and only for the default
+      // demo workspace (reconcileSeedQaArtifacts); reseeding them here would
+      // resurrect demo QA noise in real projects on every boot.
 
       for (const [documentIndex, document] of projectDocumentSeeds.entries()) {
         const documentId = seedDocumentIdForProject(project.id, document.id);
@@ -4231,9 +4286,10 @@ function insertSeedTraceabilityLinks(db: WorkbenchDb, projectId: string) {
 }
 
 export function reconcileSeedQaArtifacts(db: WorkbenchDb, projectId?: string) {
-  const projects = projectId
-    ? [{ id: projectId }]
-    : (db.prepare("select id from projects where id <> ?").all(GLOBAL_STANDARDS_SCOPE_ID) as Array<{ id: string }>);
+  // Without an explicit target, only the default demo workspace is (re)seeded.
+  // Reseeding every project on boot would resurrect demo QA noise in real
+  // projects that intentionally start (or were cleaned) empty.
+  const projects = projectId ? [{ id: projectId }] : [{ id: projectSeed.id }];
   const now = new Date().toISOString();
   const tx = db.transaction(() => {
     for (const project of projects) {

@@ -41,6 +41,7 @@ import {
   createQaTestRun,
   createUploadRecord,
   createStandardsDocument,
+  deleteProject,
   deleteStandardsDocument,
   generateBddFromRequirements,
   generateQaFromRequirements,
@@ -326,6 +327,12 @@ app.patch("/api/projects/:projectId", async (request) => {
     name: body.name,
   });
   return { project };
+});
+
+app.delete("/api/projects/:projectId", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return deleteProject(db, projectId);
 });
 
 app.post("/api/projects/:projectId/webhooks/ado", async (request, reply) => {

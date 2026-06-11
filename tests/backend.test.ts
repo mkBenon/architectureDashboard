@@ -7,6 +7,7 @@ import {
   applyProposedAction,
   buildChatContext,
   attachSectionReference,
+  clearSeedQaArtifacts,
   closeDatabase,
   countUsers,
   createAuditEvent,
@@ -24,13 +25,16 @@ import {
   createReferenceMaterial,
   createSectionVisual,
   createStandardsDocument,
+  createQaTestCase,
   createUploadRecord,
+  deleteProject,
   deleteStandardsDocument,
   generateBddFromRequirements,
   getStandardsDocument,
   GLOBAL_STANDARDS_SCOPE_ID,
   getQaWorkbench,
   getDefaultProjectId,
+  getProject,
   getQaEvidence,
   getSection,
   getSectionSyncMetadata,
@@ -47,6 +51,7 @@ import {
   logicalArtifactId,
   patchSection,
   reconcileSeedDocuments,
+  reconcileSeedQaArtifacts,
   rejectProposedAction,
   revertAppliedAction,
   renderSectionVisual,
@@ -85,7 +90,7 @@ import {
 } from "../server/openai-service.js";
 import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
-import { assistantAnswerResponseFormat, parseAssistantAnswer } from "../server/agent/schema.js";
+import { assistantAnswerResponseFormat, isAdviceOnlyAnswer, parseAssistantAnswer } from "../server/agent/schema.js";
 import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
 import { isPublicRoute } from "../server/auth.js";
@@ -836,8 +841,8 @@ test("local projects can be created, listed, renamed, and loaded independently",
   assert.ok(logicalDocumentIds.includes("frs"));
   assert.ok(logicalDocumentIds.includes("standards-os"));
   assert.ok(logicalDocumentIds.includes("qa-assurance"));
-  assert.ok(workbench.qa.testCases.length > 0);
-  assert.ok(workbench.qa.testCases.every((testCase) => testCase.id.startsWith(`${createdId}::`)));
+  assert.equal(workbench.qa.testCases.length, 0, "new projects start with an empty QA workbench");
+  assert.equal(workbench.qa.scenarios.length, 0);
   assert.equal(
     (db.prepare("select count(*) as count from documents where project_id = ? and stage_key = 'standards'").get(
       createdId,
@@ -2232,4 +2237,106 @@ test("incidental section-title mentions do not retarget the chat context", () =>
   assert.equal(explicit.selectedSectionId, "requirements", "explicit '<title> section' still retargets");
 
   closeDatabase(db);
+});
+
+test("new projects start with an empty QA workbench; demo seeds stay in the default workspace", () => {
+  const dbPath = path.join(os.tmpdir(), `workbench-qaseed-${crypto.randomUUID()}.sqlite`);
+  let db = createDatabase(`file:${dbPath}`);
+
+  const fresh = createProject(db, "Clean QA Project");
+  const freshQa = getQaWorkbench(db, String(fresh.id));
+  assert.equal(freshQa.scenarios.length, 0, "no demo scenarios");
+  assert.equal(freshQa.testCases.length, 0, "no demo test cases");
+  assert.equal(freshQa.defects.length, 0, "no demo defects (bundle parity noise)");
+
+  const defaultQa = getQaWorkbench(db, "default-project");
+  assert.ok(defaultQa.testCases.length > 0, "default demo workspace keeps its seeds");
+
+  // Reopening the database (boot reconcile) must not resurrect demo seeds.
+  const freshId = String(fresh.id);
+  closeDatabase(db);
+  db = createDatabase(`file:${dbPath}`);
+  assert.equal(getQaWorkbench(db, freshId).testCases.length, 0, "boot reconcile leaves new projects clean");
+
+  // Precise seed purge: clearing removes only seed rows, not real artifacts.
+  reconcileSeedQaArtifacts(db, freshId);
+  assert.ok(getQaWorkbench(db, freshId).testCases.length > 0, "explicit reseed works");
+  const real = createQaTestCase(db, freshId, {
+    description: "Real case",
+    priority: "High",
+    title: "Real usage retrieval case",
+  } as never);
+  clearSeedQaArtifacts(db, freshId);
+  const afterClear = getQaWorkbench(db, freshId);
+  assert.equal(afterClear.testCases.length, 1, "real test case survives seed purge");
+  assert.equal(afterClear.testCases[0].id, real.id);
+  assert.equal(afterClear.defects.length, 0, "seeded defect removed by purge");
+
+  closeDatabase(db);
+  fs.rmSync(dbPath, { force: true });
+});
+
+test("deleteProject cascades all project data and protects reserved scopes", () => {
+  const db = tempDb();
+  const project = createProject(db, "Disposable Project");
+  const projectId = String(project.id);
+  assert.ok(
+    (db.prepare("select count(*) c from documents where project_id = ?").get(projectId) as { c: number }).c > 0,
+  );
+
+  const result = deleteProject(db, projectId);
+  assert.equal(result.deleted, true);
+  assert.equal(result.name, "Disposable Project");
+  assert.throws(() => getProject(db, projectId), /not found/i);
+  for (const table of ["documents", "proposed_actions", "chat_sessions", "audit_events", "test_scenarios"]) {
+    const row = db.prepare(`select count(*) c from ${table} where project_id = ?`).get(projectId) as { c: number };
+    assert.equal(row.c, 0, `${table} rows cascade away`);
+  }
+  assert.ok(
+    listAuditEvents(db, getDefaultProjectId(db)).some((event) => event.action === "project.deleted"),
+    "deletion is audited in the default workspace",
+  );
+
+  assert.throws(() => deleteProject(db, getDefaultProjectId(db)), /default/i);
+  assert.throws(() => deleteProject(db, GLOBAL_STANDARDS_SCOPE_ID), /standards/i);
+  assert.throws(() => deleteProject(db, "no-such-project"), /not found/i);
+
+  closeDatabase(db);
+});
+
+test("advice-only structured answers are detected so no proposal is created", () => {
+  const advice = {
+    assistantMessage: "Two critical gaps: objectives lack targets; requirements need BR-IDs.",
+    bddDrafts: [],
+    citations: ["Business Requirements Specification"],
+    confidence: 0.9,
+    documentDraft: [],
+    visualDrafts: [],
+  };
+  const parsedAdvice = parseAssistantAnswer(JSON.stringify(advice));
+  assert.ok(parsedAdvice);
+  assert.equal(isAdviceOnlyAnswer(parsedAdvice), true);
+
+  const whitespaceOnly = parseAssistantAnswer(
+    JSON.stringify({ ...advice, documentDraft: ["   ", ""] }),
+  );
+  assert.ok(whitespaceOnly);
+  assert.equal(isAdviceOnlyAnswer(whitespaceOnly), true, "whitespace drafts count as advice-only");
+
+  const withDraft = parseAssistantAnswer(
+    JSON.stringify({ ...advice, documentDraft: ["The service exposes governed usage retrieval."] }),
+  );
+  assert.ok(withDraft);
+  assert.equal(isAdviceOnlyAnswer(withDraft), false);
+
+  const withVisuals = parseAssistantAnswer(
+    JSON.stringify({
+      ...advice,
+      visualDrafts: [
+        { altText: "flow", kind: "mermaid", placement: "after-section", sourceText: "flowchart TD", title: "Flow" },
+      ],
+    }),
+  );
+  assert.ok(withVisuals);
+  assert.equal(isAdviceOnlyAnswer(withVisuals), false);
 });
