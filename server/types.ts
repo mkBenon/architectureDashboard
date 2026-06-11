@@ -142,6 +142,7 @@ export type DocumentSeed = {
 export type ProposedActionPayload = {
   assistantMessage?: string;
   citations?: string[];
+  confidence?: number;
   commentInteraction?: {
     generatedActionId?: string;
     status: "waiting_for_human" | "triaged";

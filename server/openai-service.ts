@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { runAgentLoop } from "./agent/loop.js";
+import { clampConfidence, parseAssistantAnswer } from "./agent/schema.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
@@ -212,7 +213,15 @@ function finalizeModelResult(
   action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   text: string;
 } {
-  const parsedOutput = parseModelDraftOutput(outputText.trim());
+  const structured = parseAssistantAnswer(outputText);
+  const parsedOutput = structured
+    ? {
+        assistantMessage: structured.assistantMessage.trim(),
+        bddDrafts: structured.bddDrafts as unknown[],
+        documentDraft: structured.documentDraft.map((item) => item.trim()).filter(Boolean),
+        visualDrafts: structured.visualDrafts as unknown[],
+      }
+    : parseModelDraftOutput(outputText.trim());
   const assistantMessage =
     parsedOutput.assistantMessage ||
     outputText.trim() ||
@@ -252,6 +261,8 @@ function finalizeModelResult(
     documentReady: documentDraft.length ? readiness.documentReady : true,
     documentReadyBlockers: documentDraft.length ? readiness.documentReadyBlockers : [],
     ...sourceMetadata,
+    ...(structured?.citations.length ? { citations: structured.citations } : {}),
+    ...(structured ? { confidence: clampConfidence(structured.confidence) } : {}),
     status: "AI-generated" as const,
     bddDrafts,
     visualDrafts,
@@ -762,8 +773,10 @@ export function buildSystemPrompt(context: ChatContext) {
     `Always treat the current OpCo as MTN ${opco}. If the user omits the OpCo, assume MTN ${opco}.`,
     `If the user asks for another OpCo, say this workbench is currently configured for MTN ${DEFAULT_OPCO} only, then continue only if the request can be handled for MTN ${DEFAULT_OPCO}.`,
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
-    "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
-    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}]}. Do not wrap the JSON in markdown.",
+    "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
+    "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",
+    "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
+    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
     "assistantMessage may be conversational and may suggest next steps. documentDraft must be publication-ready section text only.",
     "documentDraft must not include offers, questions, 'If you want', 'I can', headings, duplicate section titles, alternatives, or AI/meta commentary.",
     "If the user asks for alternatives, put alternatives in assistantMessage and put one recommended final version in documentDraft.",

@@ -1644,6 +1644,36 @@ button {
   color: var(--muted);
 }
 
+.confidence-chip {
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  margin-left: 8px;
+  padding: 2px 8px;
+  text-transform: uppercase;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.confidence-chip.high {
+  background: color-mix(in srgb, #1d9e75 20%, transparent);
+  border: 1px solid color-mix(in srgb, #1d9e75 50%, transparent);
+  color: var(--text);
+}
+
+.confidence-chip.medium {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+}
+
+.confidence-chip.low {
+  background: color-mix(in srgb, #d85a30 20%, transparent);
+  border: 1px solid color-mix(in srgb, #d85a30 50%, transparent);
+  color: var(--text);
+}
+
 .message.user .message-role,
 .message.user p {
   color: var(--accent-contrast);

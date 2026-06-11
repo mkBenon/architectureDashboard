@@ -76,6 +76,7 @@ import {
 } from "../server/openai-service.js";
 import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
+import { assistantAnswerResponseFormat, parseAssistantAnswer } from "../server/agent/schema.js";
 import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
@@ -1709,6 +1710,67 @@ test("agent read tools return grounded workbench data and reject unknown tools",
   const unknown = JSON.parse(executeAgentTool(db, context, "no_such_tool", "{}"));
   assert.ok(unknown.error, "unknown tool returns a structured error");
   assert.equal(isAgentToolName("no_such_tool"), false);
+
+  closeDatabase(db);
+});
+
+test("structured assistant answers parse with zod, clamp confidence, and self-check tool validates drafts", () => {
+  const format = assistantAnswerResponseFormat() as {
+    format: { name: string; schema: Record<string, unknown>; strict: boolean; type: string };
+  };
+  assert.equal(format.format.type, "json_schema");
+  assert.equal(format.format.strict, true);
+  assert.equal(format.format.schema.$schema, undefined, "root $schema key is stripped for the API");
+  assert.equal(format.format.schema.additionalProperties, false);
+  assert.ok(Array.isArray(format.format.schema.required), "all answer fields are required for strict mode");
+
+  const parsed = parseAssistantAnswer(
+    JSON.stringify({
+      assistantMessage: "Grounded summary prepared.",
+      bddDrafts: [],
+      citations: ["TOGAF Standard"],
+      confidence: 3.2,
+      documentDraft: ["The initiative improves digital self-service."],
+      visualDrafts: [],
+    }),
+  );
+  assert.ok(parsed, "valid structured answer parses");
+  assert.equal(parsed?.confidence, 1, "confidence clamps into [0, 1]");
+  assert.deepEqual(parsed?.citations, ["TOGAF Standard"]);
+
+  assert.equal(parseAssistantAnswer("not json at all"), undefined);
+  assert.equal(
+    parseAssistantAnswer(JSON.stringify({ assistantMessage: "missing the other required fields" })),
+    undefined,
+    "schema violations are rejected rather than regex-salvaged",
+  );
+
+  const db = tempDb();
+  const context = {
+    activeStage: "business",
+    opco: "Zambia",
+    projectId: getDefaultProjectId(db),
+    summary: { sectionTitle: "Executive Summary" },
+  } as unknown as ChatContext;
+
+  const blocked = JSON.parse(
+    executeAgentTool(db, context, "validate_document_draft", JSON.stringify({
+      paragraphs: ["If you want, I can produce concise user-flow diagrams. Which do you prefer next?"],
+    })),
+  ) as { blockers: string[]; documentReady: boolean };
+  assert.equal(blocked.documentReady, false);
+  assert.ok(blocked.blockers.length > 0, "assistant phrasing surfaces blockers to the model");
+
+  const clean = JSON.parse(
+    executeAgentTool(db, context, "validate_document_draft", JSON.stringify({
+      paragraphs: ["The initiative improves digital self-service by aligning customer journeys and API evidence before FRS sign-off."],
+    })),
+  ) as { blockers: string[]; documentReady: boolean };
+  assert.equal(clean.documentReady, true);
+  assert.deepEqual(clean.blockers, []);
+
+  const empty = JSON.parse(executeAgentTool(db, context, "validate_document_draft", JSON.stringify({ paragraphs: [] })));
+  assert.ok(empty.error, "empty drafts return a structured error");
 
   closeDatabase(db);
 });

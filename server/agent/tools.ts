@@ -5,6 +5,7 @@ import {
   listReferenceMaterials,
   type WorkbenchDb,
 } from "../db.js";
+import { validateDocumentReadyText } from "../document-readiness.js";
 import type { ChatContext, StageKey } from "../types.js";
 
 export type AgentToolDefinition = {
@@ -66,6 +67,21 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
     strict: false,
     type: "function",
   },
+  {
+    description:
+      "Self-check a candidate documentDraft against the workbench document-readiness rules before answering. Returns documentReady plus the exact blockers a human Apply would hit. Revise and re-check until documentReady is true.",
+    name: "validate_document_draft",
+    parameters: {
+      additionalProperties: false,
+      properties: {
+        paragraphs: { items: { type: "string" }, type: "array" },
+      },
+      required: ["paragraphs"],
+      type: "object",
+    },
+    strict: false,
+    type: "function",
+  },
 ];
 
 const AGENT_TOOL_NAMES = new Set(AGENT_TOOL_DEFINITIONS.map((tool) => tool.name));
@@ -100,6 +116,8 @@ export function executeAgentTool(
         return readQaSummary(db, projectId);
       case "get_traceability":
         return readTraceability(db, projectId);
+      case "validate_document_draft":
+        return validateDraft(context, args.paragraphs);
       default:
         return toolError(`Unknown tool: ${name}.`);
     }
@@ -209,6 +227,24 @@ function readTraceability(db: WorkbenchDb, projectId: string) {
     links: (map.links ?? [])
       .slice(0, 40)
       .map((link) => ({ from: link.fromLabel, to: link.toLabel, status: link.status })),
+  });
+}
+
+function validateDraft(context: ChatContext, rawParagraphs: unknown) {
+  const paragraphs = Array.isArray(rawParagraphs)
+    ? rawParagraphs.map((item) => String(item ?? "")).filter((item) => item.trim().length > 0)
+    : [];
+  if (!paragraphs.length) {
+    return toolError("validate_document_draft requires a non-empty paragraphs array.");
+  }
+  const readiness = validateDocumentReadyText(paragraphs, {
+    documentId: context.currentDocumentId,
+    sectionId: context.selectedSectionId,
+    sectionTitle: typeof context.summary?.sectionTitle === "string" ? context.summary.sectionTitle : undefined,
+  });
+  return JSON.stringify({
+    blockers: readiness.documentReadyBlockers,
+    documentReady: readiness.documentReady,
   });
 }
 

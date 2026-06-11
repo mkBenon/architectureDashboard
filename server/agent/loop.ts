@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import type { WorkbenchDb } from "../db.js";
 import type { ChatContext } from "../types.js";
+import { assistantAnswerResponseFormat } from "./schema.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "./tools.js";
 
 const MAX_TOOL_ROUNDS = Number(process.env.AGENT_MAX_TOOL_ROUNDS ?? 4);
@@ -55,6 +56,7 @@ export async function runAgentLoop(
     const stream = await client.responses.stream({
       input: input as never,
       model,
+      text: assistantAnswerResponseFormat() as never,
       tools: tools.length ? (tools as never) : undefined,
     });
 

@@ -113,6 +113,7 @@ type ProposedAction = {
     body?: string[];
     citations?: string[];
     comment?: string;
+    confidence?: number;
     commentInteraction?: {
       generatedActionId?: string;
       status: "waiting_for_human" | "triaged";
@@ -4006,7 +4007,17 @@ function App() {
                             <span className="mini-label">
                               {isWebhookCommentTriageAction(action) ? "Webhook comment triage" : "Pending AI draft"}
                             </span>
-                            <strong>{action.title}</strong>
+                            <strong>
+                              {action.title}
+                              {typeof action.payload.confidence === "number" && (
+                                <span
+                                  className={`confidence-chip ${confidenceTone(action.payload.confidence)}`}
+                                  title="Model-reported grounding confidence: how well this draft traces to consulted workbench sources"
+                                >
+                                  {Math.round(action.payload.confidence * 100)}% grounded
+                                </span>
+                              )}
+                            </strong>
                             <WebhookSourceLine source={action.payload.webhookSource} />
                           </div>
                           <div>
@@ -5895,6 +5906,16 @@ function WordDiff({ after, before, mode }: { after: string; before: string; mode
       </p>
     </div>
   );
+}
+
+function confidenceTone(confidence: number) {
+  if (confidence >= 0.75) {
+    return "high";
+  }
+  if (confidence >= 0.5) {
+    return "medium";
+  }
+  return "low";
 }
 
 function formatProposedActionPreview(action: ProposedAction) {
