@@ -62,6 +62,7 @@ import {
   listProjects,
   patchSection,
   rejectProposedAction,
+  revertAppliedAction,
   setProjectAdoMetadata,
   setSectionSyncMetadata,
   setSectionStatus,
@@ -683,6 +684,12 @@ app.post("/api/chat/actions/:actionId/reject", async (request) => {
   const { actionId } = request.params as { actionId: string };
   const body = (request.body ?? {}) as { actorRole?: string };
   return rejectProposedAction(db, actionId, body.actorRole ?? "Functional Analyst");
+});
+
+app.post("/api/chat/actions/:actionId/revert", async (request) => {
+  const { actionId } = request.params as { actionId: string };
+  const body = (request.body ?? {}) as { actorRole?: string };
+  return revertAppliedAction(db, actionId, body.actorRole ?? "Functional Analyst");
 });
 
 app.patch("/api/documents/:documentId/sections/:sectionId", async (request) => {

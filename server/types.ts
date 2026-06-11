@@ -147,9 +147,12 @@ export type AgentPolicyDecision = {
 
 export type ProposedActionPayload = {
   assistantMessage?: string;
+  autoApplied?: { at: string; initiatedByRole?: string };
   citations?: string[];
   confidence?: number;
   policy?: AgentPolicyDecision;
+  revert?: { previousBody: string[]; previousStatus: SectionStatus };
+  reverted?: { at: string; byRole?: string };
   commentInteraction?: {
     generatedActionId?: string;
     status: "waiting_for_human" | "triaged";

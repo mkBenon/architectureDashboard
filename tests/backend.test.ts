@@ -48,6 +48,7 @@ import {
   patchSection,
   reconcileSeedDocuments,
   rejectProposedAction,
+  revertAppliedAction,
   renderSectionVisual,
   setProjectAdoMetadata,
   setSectionStatus,
@@ -86,6 +87,7 @@ import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
 import { assistantAnswerResponseFormat, parseAssistantAnswer } from "../server/agent/schema.js";
 import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
+import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
 import { isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
 import type { ChatContext } from "../server/types.js";
@@ -1956,4 +1958,114 @@ test("auth route guards: public routes stay open, everything else requires a ses
   ]) {
     assert.equal(isPublicRoute(closed), false, `${closed} should require auth`);
   }
+});
+
+test("auto-apply lane: applies only under act autonomy with live policy approval, audited as the agent", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+  const sessionId = String(
+    createChatSession(db, {
+      documentId: "brs",
+      projectId,
+      sectionId: "exec-summary",
+      stageKey: "business",
+      title: "Auto-apply session",
+    }).id,
+  );
+  const makeAction = (confidence: number) =>
+    insertProposedAction(db, {
+      payload: {
+        confidence,
+        documentId: "brs",
+        paragraph: "The initiative aligns customer journeys and API evidence before FRS sign-off.",
+        sectionId: "exec-summary",
+        status: "AI-generated",
+      },
+      projectId,
+      rationale: "Auto-apply test.",
+      sessionId,
+      title: "Auto-apply candidate",
+      type: "append_section_paragraph",
+    });
+
+  const previousAutonomy = process.env.AGENT_AUTONOMY_LEVEL;
+  try {
+    // suggest (default): never auto-applies.
+    delete process.env.AGENT_AUTONOMY_LEVEL;
+    assert.equal(maybeAutoApplyAgentAction(db, makeAction(0.99)), undefined);
+
+    process.env.AGENT_AUTONOMY_LEVEL = "act";
+    // Low confidence stays a pending proposal.
+    assert.equal(maybeAutoApplyAgentAction(db, makeAction(0.4)), undefined);
+
+    // High confidence on a Draft-tier section auto-applies, audited as the agent.
+    const applied = maybeAutoApplyAgentAction(db, makeAction(0.95), "Functional Analyst");
+    assert.ok(applied, "high-confidence routine draft auto-applies under act");
+    assert.equal(applied?.action.status, "applied");
+    assert.ok(applied?.action.payload.autoApplied?.at, "payload records auto-apply time");
+    assert.equal(applied?.action.payload.autoApplied?.initiatedByRole, "Functional Analyst");
+    assert.ok(applied?.action.payload.revert?.previousBody, "revert snapshot captured");
+    const audit = listAuditEvents(db, projectId).find((event) => event.action === "agent.action.auto_applied") as
+      | Record<string, unknown>
+      | undefined;
+    assert.ok(audit, "auto-apply audit event exists");
+    assert.equal(audit?.actor_user_id, "workbench-agent");
+    assert.equal(audit?.actor_name, "Workbench Agent (auto-apply)");
+
+    // Approved sections never auto-apply, even under act with high confidence.
+    setSectionStatus(db, "brs", "exec-summary", "Approved", "Architecture Lead");
+    assert.equal(maybeAutoApplyAgentAction(db, makeAction(0.99)), undefined);
+  } finally {
+    if (previousAutonomy === undefined) {
+      delete process.env.AGENT_AUTONOMY_LEVEL;
+    } else {
+      process.env.AGENT_AUTONOMY_LEVEL = previousAutonomy;
+    }
+  }
+
+  closeDatabase(db);
+});
+
+test("revert restores section body and status and is one-shot", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+  const before = getSection(db, "brs", "exec-summary");
+  const action = insertProposedAction(db, {
+    payload: {
+      documentId: "brs",
+      paragraph: "The programme links business outcomes to architecture evidence before sign-off.",
+      sectionId: "exec-summary",
+      status: "AI-generated",
+    },
+    projectId,
+    rationale: "Revert test.",
+    sessionId: String(
+      createChatSession(db, {
+        documentId: "brs",
+        projectId,
+        sectionId: "exec-summary",
+        stageKey: "business",
+        title: "Revert session",
+      }).id,
+    ),
+    title: "Append for revert",
+    type: "append_section_paragraph",
+  });
+
+  assert.throws(() => revertAppliedAction(db, action.id), /Only applied actions/);
+
+  const applied = applyProposedAction(db, action.id, "Functional Analyst");
+  assert.ok((applied.updatedSection?.body.length ?? 0) > before.body.length, "apply added a paragraph");
+
+  const reverted = revertAppliedAction(db, applied.action.id, "Business Lead");
+  assert.deepEqual(reverted.updatedSection.body, before.body, "body restored to pre-apply snapshot");
+  assert.equal(reverted.updatedSection.status, before.status, "status restored");
+  assert.equal(reverted.action.payload.reverted?.byRole, "Business Lead");
+  assert.ok(
+    listAuditEvents(db, projectId).some((event) => event.action === "chat.action.reverted"),
+    "revert is audited",
+  );
+  assert.throws(() => revertAppliedAction(db, applied.action.id), /already been reverted/);
+
+  closeDatabase(db);
 });

@@ -128,6 +128,7 @@ type ProposedAction = {
   payload: {
     assistantMessage?: string;
     body?: string[];
+    autoApplied?: { at: string; initiatedByRole?: string };
     citations?: string[];
     comment?: string;
     confidence?: number;
@@ -136,6 +137,8 @@ type ProposedAction = {
       disposition: "auto_apply" | "propose" | "block";
       reason: string;
     };
+    revert?: { previousBody: string[]; previousStatus: SectionStatus };
+    reverted?: { at: string; byRole?: string };
     commentInteraction?: {
       generatedActionId?: string;
       status: "waiting_for_human" | "triaged";
@@ -2062,6 +2065,9 @@ function App() {
         }
       } else {
         setPendingActions((current) => current.filter((item) => item.id !== action.id));
+        if (event.type === "action.updated" && action.payload?.autoApplied && !action.payload?.reverted) {
+          setGovernanceMessage(`Agent auto-applied within policy: ${action.title}. Revert is available in the Actions rail.`);
+        }
       }
       setGovernedActions((current) => upsertGovernedAction(current, action));
     };
@@ -3361,6 +3367,47 @@ function App() {
     void refreshWorkbenchMetadata().catch(() => undefined);
   };
 
+  const revertProposedAction = async (action: ProposedAction) => {
+    const response = await fetch(`/api/chat/actions/${action.id}/revert`, {
+      body: JSON.stringify({ actorRole: currentRole }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+
+    if (!response.ok) {
+      setGovernanceMessage(result.error ?? "Could not revert applied action.");
+      return;
+    }
+
+    if (result.updatedSection) {
+      const updated = result.updatedSection as {
+        body: string[];
+        documentId: string;
+        id: string;
+        status: SectionStatus;
+      };
+      setSectionBodies((current) => ({
+        ...current,
+        [updated.documentId]: {
+          ...current[updated.documentId],
+          [updated.id]: updated.body,
+        },
+      }));
+      setSectionStatuses((current) => ({
+        ...current,
+        [updated.documentId]: {
+          ...current[updated.documentId],
+          [updated.id]: updated.status,
+        },
+      }));
+    }
+
+    const revertedAction = (result.action ?? action) as ProposedAction;
+    setGovernedActions((current) => upsertGovernedAction(current.length ? current : pendingActions, revertedAction));
+    setGovernanceMessage(`Reverted: ${action.title}`);
+  };
+
   const triageWebhookCommentAction = async (action: ProposedAction) => {
     setTriagingActionIds((current) => new Set(current).add(action.id));
     const response = await fetch(`/api/chat/actions/${action.id}/triage-comment`, {
@@ -4572,6 +4619,17 @@ function App() {
                                   Reject
                                 </button>
                               )}
+                              {action.status === "applied" &&
+                                action.payload.revert &&
+                                !action.payload.reverted && (
+                                  <button
+                                    type="button"
+                                    title="Restore the section to its pre-apply text and status"
+                                    onClick={() => void revertProposedAction(action)}
+                                  >
+                                    Revert
+                                  </button>
+                                )}
                             </div>
                           </div>
                         ))
@@ -6198,6 +6256,12 @@ function formatActionStatus(action: ProposedAction) {
   }
   if (action.type === "triage_webhook_comment" && action.payload.commentInteraction?.status === "triaged") {
     return "triaged";
+  }
+  if (action.payload.reverted) {
+    return "reverted";
+  }
+  if (action.status === "applied" && action.payload.autoApplied) {
+    return "auto-applied";
   }
   return action.status;
 }

@@ -1138,6 +1138,8 @@ export function applyProposedAction(
         sectionId,
         sectionTitle: current.title,
       });
+      // Snapshot the pre-apply state so the action can be reverted in one click.
+      resolvedPayload.revert = { previousBody: current.body, previousStatus: current.status };
       updatedSection = patchSection(
         db,
         documentId,
@@ -1155,6 +1157,7 @@ export function applyProposedAction(
     if (
       resolvedPayload.documentId !== action.payload.documentId ||
       resolvedPayload.sectionId !== action.payload.sectionId ||
+      resolvedPayload.revert ||
       updatedVisuals.length
     ) {
       db.prepare("update proposed_actions set payload_json = ? where id = ?").run(
@@ -1254,6 +1257,58 @@ export function rejectProposedAction(db: WorkbenchDb, actionId: string, actorRol
     type: "action.updated",
   });
   return { action: rejectedAction };
+}
+
+export function revertAppliedAction(db: WorkbenchDb, actionId: string, actorRole = "Functional Analyst") {
+  const action = getProposedAction(db, actionId);
+  if (action.status !== "applied") {
+    throw new HttpError(409, "Only applied actions can be reverted.");
+  }
+  if (action.payload.reverted) {
+    throw new HttpError(409, "Action has already been reverted.");
+  }
+  const revert = action.payload.revert;
+  const documentId = action.payload.documentId;
+  const sectionId = action.payload.sectionId;
+  if (!revert || !documentId || !sectionId) {
+    throw new HttpError(400, "Action does not carry a revertible section snapshot.");
+  }
+
+  let updatedSection = patchSection(
+    db,
+    documentId,
+    sectionId,
+    revert.previousBody,
+    actorRole,
+    "edit",
+    `Reverted applied proposal: ${action.title}`,
+  );
+  const currentStatus = updatedSection.status;
+  if (revert.previousStatus && revert.previousStatus !== currentStatus) {
+    updatedSection = setSectionStatus(db, documentId, sectionId, revert.previousStatus, actorRole);
+  }
+
+  const revertedAt = new Date().toISOString();
+  const payload: ProposedActionPayload = {
+    ...action.payload,
+    reverted: { at: revertedAt, byRole: actorRole },
+  };
+  db.prepare("update proposed_actions set payload_json = ? where id = ?").run(json(payload), actionId);
+  createAuditEvent(db, {
+    action: "chat.action.reverted",
+    actorRole,
+    details: { actionTitle: action.title, actionType: action.type, documentId, sectionId },
+    projectId: String(action.projectId),
+    targetId: actionId,
+    targetType: "proposed_action",
+  });
+  const revertedAction = { ...action, payload, status: "applied" as ActionStatus };
+  publishWorkbenchEvent({
+    data: { action: revertedAction },
+    projectId: String(action.projectId),
+    type: "action.updated",
+  });
+  return { action: revertedAction, updatedSection };
 }
 
 export function markWebhookCommentTriaged(

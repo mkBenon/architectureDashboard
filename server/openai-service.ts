@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { clampConfidence, parseAssistantAnswer } from "./agent/schema.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
@@ -77,7 +78,12 @@ export async function streamAssistantResponse(
     title: actionDraft.title,
     type: actionDraft.type,
   });
-  callbacks.onAction(action);
+  const autoApplied = maybeAutoApplyAgentAction(
+    db,
+    action,
+    chatContext.currentRole ?? chatContext.role,
+  );
+  callbacks.onAction(autoApplied ? autoApplied.action : action);
   callbacks.onDone({ messageId: assistantMessage.id, source, text });
 }
 
