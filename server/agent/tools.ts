@@ -1,8 +1,11 @@
+import { checkBrsCompleteness, checkBrsFrsCoverage } from "../business-alignment.js";
 import {
+  GLOBAL_STANDARDS_SCOPE_ID,
   getQaWorkbench,
   getTraceabilityMap,
   listDocuments,
   listReferenceMaterials,
+  listStandardsDocuments,
   type WorkbenchDb,
 } from "../db.js";
 import { validateDocumentReadyText } from "../document-readiness.js";
@@ -69,6 +72,30 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   },
   {
     description:
+      "List the organization-wide architecture standards documents (templates and patterns, e.g. uploaded standards decks). Cite these when standards apply; their full content is also available through file search.",
+    name: "list_standards_documents",
+    parameters: { additionalProperties: false, properties: {}, type: "object" },
+    strict: false,
+    type: "function",
+  },
+  {
+    description:
+      "Check whether the project's BRS is complete enough for downstream work (problem, scope, stakeholders, measurable objectives / definition of success, BR-ID requirement items). Returns critical gaps with hints; ask the BRS owner to supply anything critical that is missing rather than inventing it.",
+    name: "check_brs_completeness",
+    parameters: { additionalProperties: false, properties: {}, type: "object" },
+    strict: false,
+    type: "function",
+  },
+  {
+    description:
+      "Check which BRS business requirements (BR-IDs) are covered by the FRS. Returns covered/uncovered per BR item. Uncovered items must either be covered by new functional requirements that cite the BR-ID, or be called out for business descoping (they are highlighted red in the workbench).",
+    name: "check_brs_frs_coverage",
+    parameters: { additionalProperties: false, properties: {}, type: "object" },
+    strict: false,
+    type: "function",
+  },
+  {
+    description:
       "Self-check a candidate documentDraft against the workbench document-readiness rules before answering. Returns documentReady plus the exact blockers a human Apply would hit. Revise and re-check until documentReady is true.",
     name: "validate_document_draft",
     parameters: {
@@ -116,6 +143,12 @@ export function executeAgentTool(
         return readQaSummary(db, projectId);
       case "get_traceability":
         return readTraceability(db, projectId);
+      case "list_standards_documents":
+        return listStandards(db);
+      case "check_brs_completeness":
+        return JSON.stringify(checkBrsCompleteness(db, projectId));
+      case "check_brs_frs_coverage":
+        return JSON.stringify(checkBrsFrsCoverage(db, projectId));
       case "validate_document_draft":
         return validateDraft(context, args.paragraphs);
       default:
@@ -227,6 +260,18 @@ function readTraceability(db: WorkbenchDb, projectId: string) {
     links: (map.links ?? [])
       .slice(0, 40)
       .map((link) => ({ from: link.fromLabel, to: link.toLabel, status: link.status })),
+  });
+}
+
+function listStandards(db: WorkbenchDb) {
+  const documents = listStandardsDocuments(db, GLOBAL_STANDARDS_SCOPE_ID);
+  return JSON.stringify({
+    standardsDocuments: documents.map((document) => ({
+      category: document.category,
+      description: document.description ?? "",
+      fileName: document.fileName,
+      title: document.title,
+    })),
   });
 }
 

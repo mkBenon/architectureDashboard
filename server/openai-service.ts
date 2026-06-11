@@ -6,6 +6,7 @@ import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
+  GLOBAL_STANDARDS_SCOPE_ID,
   getChatSession,
   getProject,
   getUpload,
@@ -106,9 +107,6 @@ async function streamAssistantGeneration(
   }
 
   try {
-    const project = getProject(db, context.projectId);
-    const vectorStoreId =
-      typeof project.openai_vector_store_id === "string" ? project.openai_vector_store_id : undefined;
     const client = new OpenAI({
       apiKey: process.env.OPENAI_API_KEY,
       maxRetries: 0,
@@ -125,7 +123,7 @@ async function streamAssistantGeneration(
         model,
         prompt,
         systemPrompt: buildSystemPrompt(context),
-        vectorStoreId,
+        vectorStoreIds: collectVectorStoreIds(db, context.projectId),
       },
       {
         onDelta,
@@ -157,9 +155,7 @@ export async function generateAssistantText(
     return fallback;
   }
 
-  const project = getProject(db, context.projectId);
-  const vectorStoreId =
-    typeof project.openai_vector_store_id === "string" ? project.openai_vector_store_id : undefined;
+  const vectorStoreIds = collectVectorStoreIds(db, context.projectId);
   const client = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
     maxRetries: 0,
@@ -191,11 +187,11 @@ export async function generateAssistantText(
         },
       ],
       model,
-      tools: vectorStoreId
+      tools: vectorStoreIds.length
         ? [
             {
               type: "file_search",
-              vector_store_ids: [vectorStoreId],
+              vector_store_ids: vectorStoreIds,
             },
           ]
         : undefined,
@@ -209,6 +205,27 @@ export async function generateAssistantText(
   } catch {
     return fallback;
   }
+}
+
+// Agent file search spans the project's own indexed uploads plus the
+// organization-wide standards library (global scope), so standards decks are
+// citable from any project.
+function collectVectorStoreIds(db: WorkbenchDb, projectId?: string) {
+  const ids = new Set<string>();
+  for (const scopeId of [projectId, GLOBAL_STANDARDS_SCOPE_ID]) {
+    if (!scopeId) {
+      continue;
+    }
+    try {
+      const project = getProject(db, scopeId);
+      if (typeof project.openai_vector_store_id === "string" && project.openai_vector_store_id) {
+        ids.add(project.openai_vector_store_id);
+      }
+    } catch {
+      // Unknown scope — skip.
+    }
+  }
+  return [...ids];
 }
 
 function finalizeModelResult(
@@ -496,7 +513,17 @@ function findPromptSectionTarget(prompt: string, context: ChatContext) {
     .sort((left, right) => right.title.length - left.title.length)
     .find((candidate) => {
       const title = normalizeForSectionMatch(candidate.title);
-      return title.length > 3 && normalizedPrompt.includes(title);
+      if (title.length <= 3 || !normalizedPrompt.includes(title)) {
+        return false;
+      }
+      // Only retarget on a deliberate reference: an authoring verb shortly before
+      // the title, or "<title> section". A section title mentioned incidentally
+      // ("check the business requirements are covered") must not steal the target.
+      const escaped = escapeRegExp(title);
+      const deliberateReference = new RegExp(
+        `(?:\\b(?:write|draft|rewrite|rephrase|update|edit|revise|fill|complete|populate|work on|switch to|go to|open|focus on)\\b[a-z0-9 ]{0,30}\\b${escaped}\\b)|(?:\\b${escaped} section\\b)`,
+      );
+      return deliberateReference.test(normalizedPrompt);
     });
 }
 
@@ -792,7 +819,10 @@ export function buildSystemPrompt(context: ChatContext) {
     `Always treat the current OpCo as MTN ${opco}. If the user omits the OpCo, assume MTN ${opco}.`,
     `If the user asks for another OpCo, say this workbench is currently configured for MTN ${DEFAULT_OPCO} only, then continue only if the request can be handled for MTN ${DEFAULT_OPCO}.`,
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
-    "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
+    "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, list_standards_documents, check_brs_completeness, check_brs_frs_coverage, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
+    "Organization architecture standards (templates, patterns, uploaded standards decks) are available via list_standards_documents and through file search. When a standard applies to what you are drafting, follow it and cite its title in citations.",
+    "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
+    "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",
     "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",
     "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
     "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",

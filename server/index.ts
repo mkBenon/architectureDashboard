@@ -98,6 +98,7 @@ import {
   registerAuthRoutes,
   resolveRequestUser,
 } from "./auth.js";
+import { checkBrsCompleteness, checkBrsFrsCoverage } from "./business-alignment.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
@@ -425,6 +426,18 @@ app.get("/api/section-visuals/:visualId/file", async (request, reply) => {
   }
   reply.header("Content-Type", visual.renderMimeType || "application/octet-stream");
   return reply.send(fs.createReadStream(resolvedVisualPath));
+});
+
+app.get("/api/projects/:projectId/brs-completeness", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { completeness: checkBrsCompleteness(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/brs-frs-coverage", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { coverage: checkBrsFrsCoverage(db, projectId) };
 });
 
 app.get("/api/projects/:projectId/traceability-map", async (request) => {
@@ -846,6 +859,11 @@ async function createGlobalStandardsDocumentFromUpload(request: FastifyRequest) 
     uploadId: String(uploadRecord.id),
   });
 
+  // Standards apply to every project, so index them into the global vector
+  // store for agent file search. Indexing failures are recorded on the upload
+  // and must not fail the document upload itself.
+  void indexUploadWithOpenAI(db, String(uploadRecord.id)).catch(() => undefined);
+
   return { standardsDocument };
 }
 
@@ -892,6 +910,8 @@ app.put("/api/standards-documents/:standardsDocumentId/file", async (request) =>
   const fields = upload.fields as Record<string, unknown> | undefined;
   const title = getMultipartTextField(fields, "title");
   const description = getMultipartTextField(fields, "description");
+
+  void indexUploadWithOpenAI(db, String(uploadRecord.id)).catch(() => undefined);
 
   return {
     standardsDocument: updateStandardsDocument(db, standardsDocumentId, {

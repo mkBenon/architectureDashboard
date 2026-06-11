@@ -90,6 +90,7 @@ import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
 import { isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
+import { checkBrsCompleteness, checkBrsFrsCoverage } from "../server/business-alignment.js";
 import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
@@ -2135,4 +2136,100 @@ test("parseAssistantAnswer survives concatenated JSON objects and keeps the rich
   assert.equal(single?.assistantMessage, "Architecture context drafted.", "single objects still parse");
 
   closeDatabase(tempDb());
+});
+
+test("BRS completeness flags missing success definition and BR-IDs; coverage tracks BRS-to-FRS", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+
+  // Vague objectives without measurable targets -> critical gap.
+  patchSection(db, "brs", "objectives", ["Improve customer experience and grow revenue."], "Business Owner");
+  // Requirements without BR-IDs -> critical gap (coverage cannot be traced).
+  patchSection(db, "brs", "requirements", ["The platform must expose usage data to consumers."], "Business Owner");
+
+  const incomplete = checkBrsCompleteness(db, projectId);
+  assert.equal(incomplete.complete, false);
+  assert.ok(
+    incomplete.gaps.some((gap) => gap.sectionId === "objectives" && gap.severity === "critical"),
+    "unmeasurable objectives are a critical gap",
+  );
+  assert.ok(
+    incomplete.gaps.some((gap) => gap.sectionId === "requirements" && /BR-ID/i.test(gap.hint)),
+    "missing BR-IDs are flagged with a hint",
+  );
+
+  // Coverage with no BR-IDs returns a guidance note, not rows.
+  const noItems = checkBrsFrsCoverage(db, projectId);
+  assert.equal(noItems.totalBrs, 0);
+  assert.ok(noItems.note, "guidance note when BR items are not itemised");
+
+  // Fix the BRS: measurable objectives + itemised BR requirements.
+  patchSection(
+    db,
+    "brs",
+    "objectives",
+    ["Achieve 99.95% availability within 3 months of launch and reduce manual requests by 80%."],
+    "Business Owner",
+  );
+  patchSection(
+    db,
+    "brs",
+    "requirements",
+    [
+      "BR-001: Consumers can retrieve subscriber usage records through a governed API.",
+      "BR-002: Usage retrieval supports CDR trends for analytics.",
+      "BR-003: Usage data access is auditable per request.",
+    ],
+    "Business Owner",
+  );
+  const completeNow = checkBrsCompleteness(db, projectId);
+  assert.ok(
+    !completeNow.gaps.some((gap) => gap.sectionId === "objectives" || gap.sectionId === "requirements"),
+    "objectives and requirements gaps clear once measurable and itemised",
+  );
+
+  // FRS covers BR-001 and BR-002 but not BR-003 -> BR-003 is a red descope candidate.
+  patchSection(
+    db,
+    "frs",
+    "functional-reqs",
+    [
+      "FR-001: The service shall expose GET /usage for subscriber usage retrieval (covers BR-001).",
+      "FR-002: The service shall return TRENDS aggregates for analytics (covers BR-2).",
+    ],
+    "Functional Analyst",
+  );
+  const coverage = checkBrsFrsCoverage(db, projectId);
+  assert.equal(coverage.totalBrs, 3);
+  assert.deepEqual(coverage.uncovered, ["BR-003"]);
+  const br2 = coverage.coverage.find((row) => row.brId === "BR-002");
+  assert.equal(br2?.status, "covered", "BR-2 in FRS matches BR-002 (zero-padding insensitive)");
+
+  closeDatabase(db);
+});
+
+test("incidental section-title mentions do not retarget the chat context", () => {
+  const db = tempDb();
+  const context = buildChatContext(db, {
+    activeStage: "business",
+    currentDocumentId: "frs",
+    projectId: "default-project",
+    selectedSectionId: "functional-reqs",
+  });
+  const kept = retargetChatContextForPrompt(
+    db,
+    "Check whether all BRS business requirements are covered by this FRS and append what is missing.",
+    context,
+  );
+  assert.equal(kept.currentDocumentId, "frs", "incidental mention keeps the FRS target");
+  assert.equal(kept.selectedSectionId, "functional-reqs");
+
+  const explicit = retargetChatContextForPrompt(
+    db,
+    "Update the business requirements section with the latest scope.",
+    context,
+  );
+  assert.equal(explicit.selectedSectionId, "requirements", "explicit '<title> section' still retargets");
+
+  closeDatabase(db);
 });

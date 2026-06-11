@@ -81,6 +81,19 @@ const GLOBAL_STANDARDS_PROJECT_ID = "global-standards";
 
 type InboxActionItem = ProposedAction & { projectName?: string };
 
+type BrsCompleteness = {
+  complete: boolean;
+  criticalGaps: number;
+  gaps: Array<{ hint: string; sectionId: string; sectionTitle: string; severity: "critical" | "recommended" }>;
+};
+
+type BrsFrsCoverage = {
+  coverage: Array<{ brId: string; coveredBy: string[]; excerpt: string; status: "covered" | "uncovered" }>;
+  note?: string;
+  totalBrs: number;
+  uncovered: string[];
+};
+
 type WorkbenchLiveEvent = {
   at?: string;
   data?: { action?: ProposedAction };
@@ -1624,6 +1637,8 @@ function App() {
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [brsCompleteness, setBrsCompleteness] = useState<BrsCompleteness | undefined>();
+  const [brsFrsCoverage, setBrsFrsCoverage] = useState<BrsFrsCoverage | undefined>();
   const [triagingActionIds, setTriagingActionIds] = useState<Set<string>>(new Set());
   const [documentsByStageState, setDocumentsByStageState] = useState(documentsByStage);
   const [sectionStatuses, setSectionStatuses] = useState(initialStatuses);
@@ -1742,6 +1757,21 @@ function App() {
     (action) => getActionDocumentId(action) === currentDocument.id && getActionSectionId(action) === selectedSection.id,
   );
   const actionHistory = governedActions.length ? governedActions : pendingActions;
+  const logicalDocumentId = logicalArtifactId(currentDocument.id);
+  const uncoveredBrIds =
+    activeStage === "business" && (logicalDocumentId === "brs" || logicalDocumentId === "frs")
+      ? brsFrsCoverage?.uncovered ?? []
+      : [];
+  const criticalBrsGaps =
+    activeStage === "business" && logicalDocumentId === "brs"
+      ? (brsCompleteness?.gaps ?? []).filter((gap) => gap.severity === "critical")
+      : [];
+  const paragraphIsUncoveredBr = (paragraph: string) =>
+    logicalDocumentId === "brs" &&
+    selectedSection.id === "requirements" &&
+    uncoveredBrIds.some((brId) =>
+      new RegExp(`\\bBR[- ]?0*${Number(brId.replace(/\D/g, "") || "0")}\\b`, "i").test(paragraph),
+    );
   const actionPlans = actionHistory.filter((action) => Boolean(action.payload.derivedWorkItemPlan));
   const recentGovernedActions = actionHistory.slice(0, 12);
   const contextualReferences = useMemo(
@@ -2079,6 +2109,36 @@ function App() {
       source.close();
     };
   }, [backendProjectId, backendReady]);
+
+  useEffect(() => {
+    if (!backendReady || activeStage !== "business") {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const [completenessRes, coverageRes] = await Promise.all([
+          fetch(`/api/projects/${backendProjectId}/brs-completeness`),
+          fetch(`/api/projects/${backendProjectId}/brs-frs-coverage`),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        if (completenessRes.ok) {
+          setBrsCompleteness(((await completenessRes.json()).completeness ?? undefined) as BrsCompleteness);
+        }
+        if (coverageRes.ok) {
+          setBrsFrsCoverage(((await coverageRes.json()).coverage ?? undefined) as BrsFrsCoverage);
+        }
+      } catch {
+        // Alignment panels are advisory; ignore fetch failures.
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeStage, backendProjectId, backendReady, sectionBodies]);
 
   useEffect(() => {
     const firstDocument = documentsByStageState[activeStage][0];
@@ -4094,6 +4154,38 @@ function App() {
             </div>
           </div>
 
+          {(criticalBrsGaps.length > 0 || uncoveredBrIds.length > 0) && (
+            <div className="alignment-banners" aria-label="BRS and FRS alignment">
+              {criticalBrsGaps.length > 0 && (
+                <div className="alignment-banner warn">
+                  <strong>
+                    BRS completeness — {criticalBrsGaps.length} critical gap{criticalBrsGaps.length === 1 ? "" : "s"} the
+                    BRS owner should resolve
+                  </strong>
+                  <ul>
+                    {criticalBrsGaps.slice(0, 4).map((gap) => (
+                      <li key={`${gap.sectionId}-${gap.hint}`}>
+                        {gap.sectionTitle}: {gap.hint}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {uncoveredBrIds.length > 0 && (
+                <div className="alignment-banner danger">
+                  <strong>
+                    {uncoveredBrIds.length} business requirement{uncoveredBrIds.length === 1 ? "" : "s"} not covered by
+                    the FRS: {uncoveredBrIds.join(", ")}
+                  </strong>
+                  <span>
+                    Cover each in the FRS with a functional requirement that cites the BR-ID, or descope it with
+                    business — uncovered items are highlighted red in the BRS Business Requirements section.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {logicalArtifactId(currentDocument.id) === "api-contracts" ? (
             <ApiContractWorkbench projectId={backendProjectId} />
           ) : logicalArtifactId(currentDocument.id) === "qa-assurance" ? (
@@ -4289,7 +4381,13 @@ function App() {
                     onRender={(visual) => void renderSectionVisualBlock(visual)}
                   />
                   {selectedSectionBody.map((paragraph, index) => (
-                    <div key={`${selectedSection.id}-${index}`}>
+                    <div
+                      key={`${selectedSection.id}-${index}`}
+                      className={paragraphIsUncoveredBr(paragraph) ? "br-uncovered" : undefined}
+                    >
+                      {paragraphIsUncoveredBr(paragraph) && (
+                        <span className="br-uncovered-chip">Not covered by FRS — descope candidate</span>
+                      )}
                       <p
                         contentEditable
                         suppressContentEditableWarning

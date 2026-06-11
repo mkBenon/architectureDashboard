@@ -2343,6 +2343,67 @@ button {
   opacity: 0.6;
 }
 
+.alignment-banners {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.alignment-banner {
+  border-radius: var(--radius);
+  display: grid;
+  gap: 5px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  padding: 10px 12px;
+}
+
+.alignment-banner strong {
+  font-size: 0.8rem;
+}
+
+.alignment-banner ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.alignment-banner.warn {
+  background: var(--warning-soft);
+  border: 1px solid rgba(255, 154, 0, 0.4);
+  color: var(--text);
+}
+
+.alignment-banner.danger {
+  background: color-mix(in srgb, #d2222d 12%, transparent);
+  border: 1px solid color-mix(in srgb, #d2222d 50%, transparent);
+  color: var(--text);
+}
+
+.alignment-banner.danger strong {
+  color: #d2222d;
+}
+
+.br-uncovered {
+  background: color-mix(in srgb, #d2222d 8%, transparent);
+  border-left: 3px solid #d2222d;
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.br-uncovered-chip {
+  background: color-mix(in srgb, #d2222d 18%, transparent);
+  border: 1px solid color-mix(in srgb, #d2222d 55%, transparent);
+  border-radius: 999px;
+  color: #d2222d;
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+  padding: 1px 8px;
+  text-transform: uppercase;
+}
+
 .mermaid-render {
   background: #ffffff;
   border-radius: var(--radius);

@@ -18,7 +18,7 @@ export type AgentLoopParams = {
   model: string;
   prompt: string;
   systemPrompt: string;
-  vectorStoreId?: string;
+  vectorStoreIds?: string[];
 };
 
 export type AgentLoopResult = {
@@ -34,9 +34,9 @@ export async function runAgentLoop(
   params: AgentLoopParams,
   hooks: { onDelta: (delta: string) => void; onToolEvent?: (event: AgentToolEvent) => void },
 ): Promise<AgentLoopResult> {
-  const { client, context, imageInputs, model, prompt, systemPrompt, vectorStoreId } = params;
-  const fileSearchTools = vectorStoreId
-    ? [{ type: "file_search" as const, vector_store_ids: [vectorStoreId] }]
+  const { client, context, imageInputs, model, prompt, systemPrompt, vectorStoreIds } = params;
+  const fileSearchTools = vectorStoreIds?.length
+    ? [{ type: "file_search" as const, vector_store_ids: vectorStoreIds }]
     : [];
   const input: Array<Record<string, unknown>> = [
     { content: [{ text: systemPrompt, type: "input_text" }], role: "system" },
