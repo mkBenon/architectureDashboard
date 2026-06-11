@@ -52,18 +52,79 @@ export function parseAssistantAnswer(text: string): AssistantAnswer | undefined 
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "");
-  try {
-    const result = AssistantAnswerSchema.safeParse(JSON.parse(trimmed));
-    if (!result.success) {
-      return undefined;
+
+  // Models occasionally emit more than one top-level JSON object in a single
+  // answer (e.g. a preliminary "thinking" object followed by the real one).
+  // Parse every complete object and keep the richest, latest valid answer.
+  let best: AssistantAnswer | undefined;
+  let bestScore = -1;
+  for (const candidate of extractTopLevelJsonObjects(trimmed)) {
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(candidate);
+    } catch {
+      continue;
     }
-    return {
-      ...result.data,
-      confidence: clampConfidence(result.data.confidence),
-    };
-  } catch {
-    return undefined;
+    const result = AssistantAnswerSchema.safeParse(parsedJson);
+    if (!result.success) {
+      continue;
+    }
+    const answer = { ...result.data, confidence: clampConfidence(result.data.confidence) };
+    const score =
+      (answer.documentDraft.some((item) => item.trim()) ? 4 : 0) +
+      (answer.bddDrafts.length ? 4 : 0) +
+      (answer.visualDrafts.length ? 4 : 0) +
+      (answer.assistantMessage.trim() ? 1 : 0);
+    // Later answers win ties so the model's final emission is preferred.
+    if (score >= bestScore) {
+      best = answer;
+      bestScore = score;
+    }
   }
+  return best;
+}
+
+function extractTopLevelJsonObjects(text: string): string[] {
+  const objects: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) {
+        start = index;
+      }
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start >= 0) {
+          objects.push(text.slice(start, index + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return objects;
 }
 
 export function clampConfidence(value: number) {

@@ -612,7 +612,10 @@ function buildDraftPrompt(prompt: string, context: ChatContext) {
 }
 
 function buildVisualDrafts(prompt: string, context: ChatContext) {
-  if (!/\b(plantuml|puml|mermaid|diagram|sequence|flow|actor|persona|use\s*case)\b/i.test(prompt)) {
+  // Only treat the prompt as a visual request when it explicitly asks for one.
+  // Domain words like "use case", "flow", "actor", or "sequence" appear routinely
+  // in prose-drafting prompts and must not force a diagram proposal.
+  if (!/\b(plantuml|puml|mermaid|diagram|flow\s*chart|visuali[sz]e|draw)\b/i.test(prompt)) {
     return [];
   }
 

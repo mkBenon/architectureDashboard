@@ -2069,3 +2069,70 @@ test("revert restores section body and status and is one-shot", () => {
 
   closeDatabase(db);
 });
+
+test("prose prompts mentioning use case or flow no longer trigger diagram proposals", () => {
+  const db = tempDb();
+  const context = {
+    activeStage: "business",
+    currentDocumentId: "brs",
+    opco: "Zambia",
+    projectId: "default-project",
+    selectedSectionId: "exec-summary",
+    summary: { sectionTitle: "Executive Summary" },
+  } as unknown as ChatContext;
+
+  const prose = buildDeterministicAssistantResult(
+    "Rewrite the Executive Summary covering the CDR use case, the retrieval flow, and the actors involved.",
+    context,
+    db,
+  );
+  assert.equal(prose.action.type, "replace_section_body", "prose intent stays prose");
+  assert.equal(prose.action.payload.visualDrafts?.length ?? 0, 0);
+
+  const visual = buildDeterministicAssistantResult(
+    "Add a mermaid diagram of the usage retrieval flow.",
+    context,
+    db,
+  );
+  assert.equal(visual.action.type, "add_section_visuals", "explicit diagram requests still work");
+  assert.equal(visual.action.payload.visualDrafts?.[0].kind, "mermaid");
+
+  closeDatabase(db);
+});
+
+test("parseAssistantAnswer survives concatenated JSON objects and keeps the richest answer", () => {
+  const thinking = JSON.stringify({
+    assistantMessage: "I will validate the draft before returning.",
+    bddDrafts: [],
+    citations: [],
+    confidence: 0.7,
+    documentDraft: ["", ""],
+    visualDrafts: [],
+  });
+  const real = JSON.stringify({
+    assistantMessage: "Architecture context drafted.",
+    bddDrafts: [],
+    citations: ["TOGAF Standard"],
+    confidence: 0.86,
+    documentDraft: ["The service sits behind the MTN API gateway and fronts DAAS."],
+    visualDrafts: [],
+  });
+
+  const parsed = parseAssistantAnswer(`${thinking}${real}`);
+  assert.ok(parsed, "concatenated objects parse");
+  assert.equal(parsed?.assistantMessage, "Architecture context drafted.");
+  assert.equal(parsed?.documentDraft.length, 1);
+  assert.equal(parsed?.confidence, 0.86);
+
+  const reversed = parseAssistantAnswer(`${real}\n${thinking}`);
+  assert.equal(
+    reversed?.documentDraft[0],
+    "The service sits behind the MTN API gateway and fronts DAAS.",
+    "the richer answer wins regardless of order",
+  );
+
+  const single = parseAssistantAnswer(real);
+  assert.equal(single?.assistantMessage, "Architecture context drafted.", "single objects still parse");
+
+  closeDatabase(tempDb());
+});

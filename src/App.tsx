@@ -2086,8 +2086,15 @@ function App() {
       (document) => document.id === activeDocumentId,
     );
     if (!currentStageDocument) {
-      setActiveDocumentId(firstDocument.id);
-      setSelectedSectionId(firstDocument.sections[0].id);
+      // Scoped and unscoped ids ("project::brs" vs "brs") refer to the same
+      // logical document; remap instead of discarding the deep-linked target.
+      const logicalMatch = documentsByStageState[activeStage].find(
+        (document) => logicalArtifactId(document.id) === logicalArtifactId(activeDocumentId),
+      );
+      setActiveDocumentId((logicalMatch ?? firstDocument).id);
+      if (!logicalMatch) {
+        setSelectedSectionId(firstDocument.sections[0].id);
+      }
     }
     setChatSessionId("");
     setMessages([
@@ -4087,9 +4094,9 @@ function App() {
             </div>
           </div>
 
-          {currentDocument.id === "api-contracts" ? (
+          {logicalArtifactId(currentDocument.id) === "api-contracts" ? (
             <ApiContractWorkbench projectId={backendProjectId} />
-          ) : currentDocument.id === "qa-assurance" ? (
+          ) : logicalArtifactId(currentDocument.id) === "qa-assurance" ? (
             <QaWorkbench
               onMessage={setGovernanceMessage}
               onRemoteRefs={mergeAdoRemoteRefs}
@@ -4311,7 +4318,7 @@ function App() {
                   />
                 </div>
 
-                {currentDocument.id === "standards-os" &&
+                {logicalArtifactId(currentDocument.id) === "standards-os" &&
                   (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
                     <StandardsDocumentManager
                       category={selectedSection.id as StandardsDocumentCategory}
@@ -5669,6 +5676,58 @@ function PolicyHold({ action }: { action: ProposedAction }) {
   );
 }
 
+let mermaidLoader: Promise<typeof import("mermaid")["default"]> | undefined;
+let mermaidRenderSequence = 0;
+
+function loadMermaid() {
+  mermaidLoader ??= import("mermaid").then((module) => {
+    module.default.initialize({ securityLevel: "strict", startOnLoad: false, theme: "neutral" });
+    return module.default;
+  });
+  return mermaidLoader;
+}
+
+function MermaidVisual({ sourceText }: { sourceText: string }) {
+  const [svg, setSvg] = useState("");
+  const [renderError, setRenderError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setSvg("");
+    setRenderError("");
+    mermaidRenderSequence += 1;
+    const renderId = `mermaid-visual-${mermaidRenderSequence}`;
+    loadMermaid()
+      .then((mermaid) => mermaid.render(renderId, sourceText))
+      .then((result) => {
+        if (!cancelled) {
+          setSvg(result.svg);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setRenderError(error instanceof Error ? error.message : "Mermaid render failed.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceText]);
+
+  if (renderError) {
+    return (
+      <>
+        <pre>{sourceText}</pre>
+        <figcaption>Mermaid render failed: {renderError}</figcaption>
+      </>
+    );
+  }
+  if (!svg) {
+    return <pre>{sourceText}</pre>;
+  }
+  return <div className="mermaid-render" dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
 function VisualDraftCard({ visual }: { visual: SectionVisualDraft }) {
   return (
     <div className={`section-visual-card draft ${visual.kind}`}>
@@ -5679,7 +5738,15 @@ function VisualDraftCard({ visual }: { visual: SectionVisualDraft }) {
         </span>
         <em>{visual.kind}</em>
       </div>
-      {visual.sourceText ? <pre>{visual.sourceText}</pre> : <p>No visual source is available.</p>}
+      {visual.sourceText ? (
+        visual.kind === "mermaid" ? (
+          <MermaidVisual sourceText={visual.sourceText} />
+        ) : (
+          <pre>{visual.sourceText}</pre>
+        )
+      ) : (
+        <p>No visual source is available.</p>
+      )}
     </div>
   );
 }
@@ -5749,6 +5816,8 @@ function SectionVisualCard({
       </div>
       {canLoadFile ? (
         <img src={`/api/section-visuals/${visual.id}/file`} alt={visual.altText} />
+      ) : visual.kind === "mermaid" && visual.sourceText ? (
+        <MermaidVisual sourceText={visual.sourceText} />
       ) : (
         <>
           <pre>{visual.sourceText || "Visual source is empty."}</pre>

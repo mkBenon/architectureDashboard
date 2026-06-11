@@ -2343,6 +2343,20 @@ button {
   opacity: 0.6;
 }
 
+.mermaid-render {
+  background: #ffffff;
+  border-radius: var(--radius);
+  overflow-x: auto;
+  padding: 10px;
+}
+
+.mermaid-render svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+  max-width: 100%;
+}
+
 .webhook-source-line {
   align-items: center;
   color: var(--muted);
