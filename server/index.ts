@@ -1,3 +1,4 @@
+import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import "dotenv/config";
@@ -89,6 +90,13 @@ import {
 } from "./db.js";
 import { attemptApproval, attemptSectionApproval, validateDocumentGate } from "./governance.js";
 import { assertAdoWebhookSecret, handleAdoWebhook, handleAdoWebhookIntake } from "./ado-webhook.js";
+import {
+  attachRequestActor,
+  isAuthRequired,
+  isPublicRoute,
+  registerAuthRoutes,
+  resolveRequestUser,
+} from "./auth.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
@@ -123,13 +131,29 @@ const corsOrigin = configuredCorsOrigins.includes("*")
     : defaultDevOrigins;
 
 await app.register(cors, {
+  credentials: true,
   origin: corsOrigin,
 });
+await app.register(cookie);
 await app.register(multipart, {
   limits: {
     fileSize: 50 * 1024 * 1024,
     files: 8,
   },
+});
+
+registerAuthRoutes(app, db);
+
+app.addHook("onRequest", async (request, reply) => {
+  request.user = resolveRequestUser(db, request);
+  if (request.user) {
+    attachRequestActor(request);
+    return;
+  }
+  if (!isAuthRequired() || isPublicRoute(request.url)) {
+    return;
+  }
+  reply.status(401).send({ authRequired: true, error: "Sign in to use the workbench API." });
 });
 
 function adoClientOptions() {

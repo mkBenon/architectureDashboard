@@ -1,7 +1,8 @@
-import { 
+import {
   type CSSProperties,
   type ChangeEvent,
   type ClipboardEvent,
+  type FormEvent,
   useEffect,
   useMemo,
   useRef,
@@ -28,6 +29,7 @@ import {
   Image as ImageIcon,
   Inbox,
   Layers3,
+  LogOut,
   ShieldAlert,
   Library,
   Link2,
@@ -60,6 +62,20 @@ type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering
 type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
 
 type AssistantSource = "model" | "fallback";
+
+type AuthUser = {
+  displayName: string;
+  email: string;
+  id: string;
+  role: string;
+};
+
+type AuthState =
+  | { status: "checking" }
+  | { status: "setup" }
+  | { status: "signed-out" }
+  | { status: "signed-in"; user: AuthUser }
+  | { status: "disabled" };
 
 const GLOBAL_STANDARDS_PROJECT_ID = "global-standards";
 
@@ -1600,6 +1616,7 @@ function App() {
   const [currentRole, setCurrentRole] = useState("Functional Analyst");
   const [governanceMessage, setGovernanceMessage] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
@@ -1761,6 +1778,36 @@ function App() {
     }
   };
 
+  const checkAuth = async () => {
+    try {
+      const meResponse = await fetch("/api/auth/me");
+      const me = await readJsonResponse(meResponse);
+      if (meResponse.ok && me.user) {
+        setAuthState({ status: "signed-in", user: me.user as AuthUser });
+        return;
+      }
+      // 401 can mean "sign in required" or "auth disabled server-side";
+      // probe a protected endpoint to tell them apart.
+      const probe = await fetch("/api/projects");
+      if (probe.ok) {
+        setAuthState({ status: "disabled" });
+        return;
+      }
+      setAuthState(me.setupRequired ? { status: "setup" } : { status: "signed-out" });
+    } catch {
+      setAuthState({ status: "signed-out" });
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      setAuthState({ status: "signed-out" });
+      setBackendReady(false);
+    }
+  };
+
   const loadInbox = async () => {
     try {
       const response = await fetch("/api/inbox");
@@ -1863,6 +1910,10 @@ function App() {
   }, []);
 
   useEffect(() => {
+    void checkAuth();
+  }, []);
+
+  useEffect(() => {
     const handleCommandShortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -1878,7 +1929,13 @@ function App() {
     return () => window.removeEventListener("keydown", handleCommandShortcut);
   }, []);
 
+  const authReady = authState.status === "signed-in" || authState.status === "disabled";
+
   useEffect(() => {
+    if (!authReady) {
+      return;
+    }
+
     let cancelled = false;
 
     const loadWorkbench = async () => {
@@ -1963,7 +2020,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, authReady]);
 
   useEffect(() => {
     if (!backendReady) {
@@ -3523,6 +3580,24 @@ function App() {
   const DocumentIcon = currentDocument.icon;
   const ThemeIcon = theme === "dark" ? Sun : Moon;
 
+  if (authState.status === "checking") {
+    return (
+      <main className="app-shell" data-theme={theme}>
+        <div className="auth-overlay">
+          <p className="auth-checking">Checking workbench session…</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (authState.status === "setup" || authState.status === "signed-out") {
+    return (
+      <main className="app-shell" data-theme={theme}>
+        <AuthOverlay mode={authState.status} onAuthenticated={() => void checkAuth()} />
+      </main>
+    );
+  }
+
   return (
     <main className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={theme}>
       <header className="topbar">
@@ -3656,6 +3731,18 @@ function App() {
               <ThemeIcon size={18} aria-hidden="true" />
               {theme === "dark" ? "Light" : "Dark"}
             </button>
+            {authState.status === "signed-in" && (
+              <button
+                className="utility-button"
+                type="button"
+                onClick={() => void signOut()}
+                title={`Signed in as ${authState.user.email}. Click to sign out.`}
+                aria-label={`Sign out ${authState.user.displayName}`}
+              >
+                <LogOut size={16} aria-hidden="true" />
+                {authState.user.displayName.split(" ")[0]}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -5409,6 +5496,98 @@ function WebhookCommentBlock({ action }: { action: ProposedAction }) {
     <div className="webhook-comment-card">
       <span className="mini-label">Source comment</span>
       <p>{comment}</p>
+    </div>
+  );
+}
+
+function AuthOverlay({
+  mode,
+  onAuthenticated,
+}: {
+  mode: "setup" | "signed-out";
+  onAuthenticated: () => void;
+}) {
+  const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isSetup = mode === "setup";
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(isSetup ? "/api/auth/bootstrap" : "/api/auth/login", {
+        body: JSON.stringify(isSetup ? { displayName, email, password } : { email, password }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Sign in failed.");
+      }
+      onAuthenticated();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Sign in failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth-overlay">
+      <form className="auth-card" onSubmit={(event) => void submit(event)}>
+        <div className="auth-brand">
+          <span className="brand-mark"><span>MTN</span></span>
+          <div>
+            <p className="eyebrow">Architecture Workbench</p>
+            <h1>{isSetup ? "Create the first admin account" : "Sign in"}</h1>
+          </div>
+        </div>
+        <p className="auth-hint">
+          {isSetup
+            ? "No users exist yet. This account becomes the workbench admin, and every governed action will be recorded against a real identity."
+            : "Governed actions are recorded against your identity. Sign in to continue."}
+        </p>
+        {isSetup && (
+          <label>
+            Display name
+            <input
+              autoComplete="name"
+              onChange={(event) => setDisplayName(event.target.value)}
+              required
+              value={displayName}
+            />
+          </label>
+        )}
+        <label>
+          Email
+          <input
+            autoComplete="email"
+            onChange={(event) => setEmail(event.target.value)}
+            required
+            type="email"
+            value={email}
+          />
+        </label>
+        <label>
+          Password
+          <input
+            autoComplete={isSetup ? "new-password" : "current-password"}
+            minLength={8}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+            type="password"
+            value={password}
+          />
+        </label>
+        {error && <p className="auth-error">{error}</p>}
+        <button className="auth-submit" disabled={busy} type="submit">
+          {busy ? "Working…" : isSetup ? "Create admin and sign in" : "Sign in"}
+        </button>
+      </form>
     </div>
   );
 }

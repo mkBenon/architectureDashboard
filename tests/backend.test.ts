@@ -8,9 +8,17 @@ import {
   buildChatContext,
   attachSectionReference,
   closeDatabase,
+  countUsers,
+  createAuditEvent,
+  createAuthSession,
   createDatabase,
   createChatSession,
   createProject,
+  createUser,
+  deleteAuthSession,
+  getSessionUser,
+  listAuditEvents,
+  verifyUserCredentials,
   createQaTestEvidence,
   createQaTestRun,
   createReferenceMaterial,
@@ -78,6 +86,8 @@ import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
 import { assistantAnswerResponseFormat, parseAssistantAnswer } from "../server/agent/schema.js";
 import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
+import { isPublicRoute } from "../server/auth.js";
+import { runWithRequestActor } from "../server/request-context.js";
 import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
@@ -1853,4 +1863,97 @@ test("applyProposedAction refuses to overwrite an Approved section", () => {
   assert.equal(applied.action.status, "applied");
 
   closeDatabase(db);
+});
+
+test("users, sessions, and immutable audit actor identity", async () => {
+  const db = tempDb();
+
+  const user = createUser(db, {
+    displayName: "Ada Architect",
+    email: "Ada@Example.COM",
+    password: "correct-horse-9",
+    role: "Architecture Lead",
+  });
+  assert.equal(user.email, "ada@example.com", "emails normalize to lowercase");
+  assert.equal(countUsers(db), 1);
+  assert.throws(
+    () => createUser(db, { displayName: "Dup", email: "ada@example.com", password: "password-99" }),
+    /already exists/,
+  );
+  assert.throws(
+    () => createUser(db, { displayName: "Short", email: "short@example.com", password: "short" }),
+    /at least 8/,
+  );
+
+  assert.equal(verifyUserCredentials(db, "ada@example.com", "wrong-password"), undefined);
+  assert.equal(verifyUserCredentials(db, "nobody@example.com", "whatever-123"), undefined);
+  const verified = verifyUserCredentials(db, "ADA@example.com", "correct-horse-9");
+  assert.equal(verified?.id, user.id);
+
+  const session = createAuthSession(db, user.id);
+  assert.equal(getSessionUser(db, session.token)?.id, user.id);
+  assert.equal(getSessionUser(db, "not-a-real-token"), undefined);
+  deleteAuthSession(db, session.token);
+  assert.equal(getSessionUser(db, session.token), undefined, "deleted sessions stop resolving");
+
+  // Audit events created inside a request-actor context carry immutable identity.
+  const projectId = getDefaultProjectId(db);
+  runWithRequestActor(
+    { email: user.email, name: user.displayName, role: user.role, userId: user.id },
+    () => {
+      createAuditEvent(db, {
+        action: "test.identity.stamped",
+        actorRole: "Functional Analyst",
+        details: {},
+        projectId,
+        targetId: "test-target",
+        targetType: "test",
+      });
+    },
+  );
+  const stamped = listAuditEvents(db, projectId).find((event) => event.action === "test.identity.stamped") as
+    | Record<string, unknown>
+    | undefined;
+  assert.ok(stamped, "audit event exists");
+  assert.equal(stamped?.actor_user_id, user.id, "actor user id is stamped server-side");
+  assert.equal(stamped?.actor_name, "Ada Architect");
+
+  // Outside a request context the columns stay null (system/webhook actors).
+  createAuditEvent(db, {
+    action: "test.identity.absent",
+    actorRole: "Webhook",
+    details: {},
+    projectId,
+    targetId: "test-target-2",
+    targetType: "test",
+  });
+  const unstamped = listAuditEvents(db, projectId).find((event) => event.action === "test.identity.absent") as
+    | Record<string, unknown>
+    | undefined;
+  assert.equal(unstamped?.actor_user_id, null);
+
+  closeDatabase(db);
+});
+
+test("auth route guards: public routes stay open, everything else requires a session", () => {
+  for (const open of [
+    "/api/health",
+    "/api/auth/me",
+    "/api/auth/login",
+    "/api/webhooks/ado",
+    "/api/projects/default-project/webhooks/ado",
+    "/api/mock/customer-orders?scenario=200",
+  ]) {
+    assert.equal(isPublicRoute(open), true, `${open} should be public`);
+  }
+  for (const closed of [
+    "/api/projects",
+    "/api/projects/default/workbench",
+    "/api/inbox",
+    "/api/events",
+    "/api/chat/actions/abc/apply",
+    "/api/projects/default/webhooks/ado/extra",
+  ]) {
+    assert.equal(isPublicRoute(closed), false, `${closed} should require auth`);
+  }
 });

@@ -1,11 +1,12 @@
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { documentsSeed, projectSeed } from "./seed.js";
 import { publishWorkbenchEvent } from "./events.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
+import { getRequestActor } from "./request-context.js";
 import {
   assertDocumentReadyText,
   markPayloadDocumentReadiness,
@@ -2866,12 +2867,35 @@ export function createAuditEvent(
 ) {
   const now = new Date().toISOString();
   const id = randomUUID();
+  const actor = getRequestActor();
   db.prepare(
     `insert into audit_events
-      (id, project_id, actor_role, action, target_type, target_id, details_json, created_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, projectId, actorRole, action, targetType, targetId, json(details), now);
-  const auditEvent = { action, actorRole, createdAt: now, details, id, projectId, targetId, targetType };
+      (id, project_id, actor_role, action, target_type, target_id, details_json, created_at, actor_user_id, actor_name)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    projectId,
+    actorRole,
+    action,
+    targetType,
+    targetId,
+    json(details),
+    now,
+    actor?.userId ?? null,
+    actor?.name ?? null,
+  );
+  const auditEvent = {
+    action,
+    actorName: actor?.name,
+    actorRole,
+    actorUserId: actor?.userId,
+    createdAt: now,
+    details,
+    id,
+    projectId,
+    targetId,
+    targetType,
+  };
   publishWorkbenchEvent({ data: { auditEvent }, projectId, type: "audit.created" });
   return auditEvent;
 }
@@ -2885,6 +2909,116 @@ export function listAuditEvents(db: WorkbenchDb, projectId: string, limit = 100)
     ...event,
     details: parseJson(event.details_json, {}),
   }));
+}
+
+export type WorkbenchUser = {
+  createdAt: string;
+  displayName: string;
+  email: string;
+  id: string;
+  role: string;
+};
+
+const AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function countUsers(db: WorkbenchDb) {
+  const row = db.prepare("select count(*) as count from users").get() as { count: number };
+  return row.count;
+}
+
+export function createUser(
+  db: WorkbenchDb,
+  input: { displayName: string; email: string; password: string; role?: string },
+): WorkbenchUser {
+  const email = input.email.trim().toLowerCase();
+  const displayName = input.displayName.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, "A valid email address is required.");
+  }
+  if (!displayName) {
+    throw new HttpError(400, "A display name is required.");
+  }
+  if (input.password.length < 8) {
+    throw new HttpError(400, "Password must be at least 8 characters.");
+  }
+  if (db.prepare("select id from users where email = ?").get(email)) {
+    throw new HttpError(409, "A user with this email already exists.");
+  }
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(input.password, salt, 64).toString("hex");
+  const role = input.role?.trim() || "Functional Analyst";
+  db.prepare(
+    `insert into users (id, email, display_name, role, password_hash, password_salt, created_at)
+     values (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, email, displayName, role, hash, salt, now);
+  return { createdAt: now, displayName, email, id, role };
+}
+
+export function verifyUserCredentials(db: WorkbenchDb, email: string, password: string): WorkbenchUser | undefined {
+  const row = db
+    .prepare("select * from users where email = ?")
+    .get(email.trim().toLowerCase()) as Record<string, unknown> | undefined;
+  if (!row) {
+    // Burn comparable time so missing users are indistinguishable from bad passwords.
+    scryptSync(password, "missing-user-salt", 64);
+    return undefined;
+  }
+  const expected = Buffer.from(String(row.password_hash), "hex");
+  const actual = scryptSync(password, String(row.password_salt), 64);
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+    return undefined;
+  }
+  return mapUserRow(row);
+}
+
+export function createAuthSession(db: WorkbenchDb, userId: string) {
+  const token = randomBytes(32).toString("hex");
+  const now = Date.now();
+  db.prepare(
+    "insert into auth_sessions (token_hash, user_id, created_at, expires_at) values (?, ?, ?, ?)",
+  ).run(hashSessionToken(token), userId, new Date(now).toISOString(), new Date(now + AUTH_SESSION_TTL_MS).toISOString());
+  return { expiresAt: new Date(now + AUTH_SESSION_TTL_MS).toISOString(), token };
+}
+
+export function getSessionUser(db: WorkbenchDb, token: string): WorkbenchUser | undefined {
+  if (!token) {
+    return undefined;
+  }
+  const row = db
+    .prepare(
+      `select u.* , s.expires_at as session_expires_at
+       from auth_sessions s join users u on u.id = s.user_id
+       where s.token_hash = ?`,
+    )
+    .get(hashSessionToken(token)) as Record<string, unknown> | undefined;
+  if (!row) {
+    return undefined;
+  }
+  if (new Date(String(row.session_expires_at)).getTime() < Date.now()) {
+    deleteAuthSession(db, token);
+    return undefined;
+  }
+  return mapUserRow(row);
+}
+
+export function deleteAuthSession(db: WorkbenchDb, token: string) {
+  db.prepare("delete from auth_sessions where token_hash = ?").run(hashSessionToken(token));
+}
+
+function hashSessionToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function mapUserRow(row: Record<string, unknown>): WorkbenchUser {
+  return {
+    createdAt: String(row.created_at),
+    displayName: String(row.display_name),
+    email: String(row.email),
+    id: String(row.id),
+    role: String(row.role),
+  };
 }
 
 export function insertWebhookEvent(
@@ -3634,6 +3768,23 @@ function migrate(db: WorkbenchDb) {
       created_at text not null,
       foreign key (section_id, document_id) references document_sections(id, document_id) on delete cascade
     );
+
+    create table if not exists users (
+      id text primary key,
+      email text not null unique,
+      display_name text not null,
+      role text not null,
+      password_hash text not null,
+      password_salt text not null,
+      created_at text not null
+    );
+
+    create table if not exists auth_sessions (
+      token_hash text primary key,
+      user_id text not null references users(id) on delete cascade,
+      created_at text not null,
+      expires_at text not null
+    );
   `);
   ensureColumn(db, "projects", "ado_project_name", "text");
   ensureColumn(db, "projects", "ado_project_rest_url", "text");
@@ -3661,6 +3812,8 @@ function migrate(db: WorkbenchDb) {
   ensureColumn(db, "test_evidence", "ado_attachment_url", "text");
   ensureColumn(db, "test_evidence", "ado_web_url", "text");
   ensureColumn(db, "section_visuals", "ado_sync_status", "text not null default 'not posted'");
+  ensureColumn(db, "audit_events", "actor_user_id", "text");
+  ensureColumn(db, "audit_events", "actor_name", "text");
 }
 
 function seedDefaultProject(db: WorkbenchDb) {
