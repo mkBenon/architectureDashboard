@@ -139,10 +139,17 @@ export type DocumentSeed = {
   qualityChecks: Array<{ label: string; state: "pass" | "warn" | "open" }>;
 };
 
+export type AgentPolicyDecision = {
+  contentClass: string;
+  disposition: "auto_apply" | "propose" | "block";
+  reason: string;
+};
+
 export type ProposedActionPayload = {
   assistantMessage?: string;
   citations?: string[];
   confidence?: number;
+  policy?: AgentPolicyDecision;
   commentInteraction?: {
     generatedActionId?: string;
     status: "waiting_for_human" | "triaged";

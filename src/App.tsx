@@ -28,6 +28,7 @@ import {
   Image as ImageIcon,
   Inbox,
   Layers3,
+  ShieldAlert,
   Library,
   Link2,
   MessageSquareText,
@@ -114,6 +115,11 @@ type ProposedAction = {
     citations?: string[];
     comment?: string;
     confidence?: number;
+    policy?: {
+      contentClass: string;
+      disposition: "auto_apply" | "propose" | "block";
+      reason: string;
+    };
     commentInteraction?: {
       generatedActionId?: string;
       status: "waiting_for_human" | "triaged";
@@ -4051,7 +4057,7 @@ function App() {
                                 <button
                                   className="apply-proposal-button"
                                   type="button"
-                                  disabled={action.payload.documentReady === false}
+                                  disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
                                   onClick={() => void applyProposedAction(action)}
                                 >
                                   Apply
@@ -4063,6 +4069,7 @@ function App() {
                             </button>
                           </div>
                         </div>
+                        <PolicyHold action={action} />
                         {action.payload.documentReady === false && (
                           <div className="document-ready-warning">
                             <AlertTriangle size={14} aria-hidden="true" />
@@ -4467,7 +4474,7 @@ function App() {
                                 ) : (
                                   <button
                                     type="button"
-                                    disabled={action.payload.documentReady === false}
+                                    disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
                                     onClick={() => void applyProposedAction(action)}
                                   >
                                     Apply
@@ -4592,6 +4599,7 @@ function App() {
                   )}
                   <WebhookSourceLine source={action.payload.webhookSource} />
                   <WebhookCommentBlock action={action} />
+                  <PolicyHold action={action} />
                   {action.payload.documentReady === false && (
                     <span className="document-ready-inline-warning">
                       {(action.payload.documentReadyBlockers ?? []).join(" ")}
@@ -4617,7 +4625,7 @@ function App() {
                 ) : (
                   <button
                     type="button"
-                    disabled={action.payload.documentReady === false}
+                    disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
                     onClick={() => void applyProposedAction(action)}
                   >
                     Apply
@@ -5405,6 +5413,22 @@ function WebhookCommentBlock({ action }: { action: ProposedAction }) {
   );
 }
 
+function PolicyHold({ action }: { action: ProposedAction }) {
+  const policy = action.payload.policy;
+  if (!policy || policy.disposition !== "block") {
+    return null;
+  }
+  return (
+    <div className="policy-hold" role="status">
+      <ShieldAlert size={14} aria-hidden="true" />
+      <div>
+        <strong>Governance hold — apply blocked</strong>
+        <span>{policy.reason}</span>
+      </div>
+    </div>
+  );
+}
+
 function VisualDraftCard({ visual }: { visual: SectionVisualDraft }) {
   return (
     <div className={`section-visual-card draft ${visual.kind}`}>
@@ -5906,6 +5930,10 @@ function WordDiff({ after, before, mode }: { after: string; before: string; mode
       </p>
     </div>
   );
+}
+
+function isPolicyBlocked(action: ProposedAction) {
+  return action.payload.policy?.disposition === "block";
 }
 
 function confidenceTone(confidence: number) {

@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { runAgentLoop } from "./agent/loop.js";
 import { clampConfidence, parseAssistantAnswer } from "./agent/schema.js";
+import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
@@ -17,7 +18,7 @@ import {
   markPayloadDocumentReadiness,
   validateDocumentReadyText,
 } from "./document-readiness.js";
-import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, SectionVisualDraft } from "./types.js";
+import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, SectionStatus, SectionVisualDraft } from "./types.js";
 
 export type AssistantSource = "model" | "fallback";
 
@@ -278,6 +279,15 @@ function finalizeModelResult(
     payload.body = undefined;
     payload.paragraph = undefined;
   }
+  payload.policy = evaluateAgentActionPolicy({
+    actionType,
+    autonomyLevel: getAutonomyLevel(),
+    confidence: payload.confidence,
+    sectionStatus: typeof context.summary?.sectionStatus === "string"
+      ? (context.summary.sectionStatus as SectionStatus)
+      : undefined,
+    sectionTitle: typeof context.summary?.sectionTitle === "string" ? context.summary.sectionTitle : undefined,
+  });
   return {
     action: {
       ...fallback.action,

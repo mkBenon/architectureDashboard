@@ -2228,6 +2228,33 @@ button {
   margin-top: 4px;
 }
 
+.policy-hold {
+  align-items: flex-start;
+  background: color-mix(in srgb, #d85a30 14%, transparent);
+  border: 1px solid color-mix(in srgb, #d85a30 48%, transparent);
+  border-radius: var(--radius);
+  color: var(--text);
+  display: flex;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 8px 10px;
+}
+
+.policy-hold strong,
+.policy-hold span {
+  display: block;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.policy-hold strong {
+  font-weight: 800;
+}
+
+.policy-hold span {
+  color: var(--muted);
+}
+
 .webhook-source-line {
   align-items: center;
   color: var(--muted);

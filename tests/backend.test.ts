@@ -77,6 +77,7 @@ import {
 import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
 import { assistantAnswerResponseFormat, parseAssistantAnswer } from "../server/agent/schema.js";
+import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
@@ -1771,6 +1772,85 @@ test("structured assistant answers parse with zod, clamp confidence, and self-ch
 
   const empty = JSON.parse(executeAgentTool(db, context, "validate_document_draft", JSON.stringify({ paragraphs: [] })));
   assert.ok(empty.error, "empty drafts return a structured error");
+
+  closeDatabase(db);
+});
+
+test("agent policy blocks Approved-section edits and high-stakes classes, gates auto-apply", () => {
+  // Editing an Approved section is always blocked, regardless of confidence.
+  for (const actionType of ["append_section_paragraph", "replace_section_body"] as const) {
+    const decision = evaluateAgentActionPolicy({
+      actionType,
+      autonomyLevel: "act",
+      confidence: 0.99,
+      sectionStatus: "Approved",
+    });
+    assert.equal(decision.disposition, "block");
+  }
+
+  // High-stakes content (an ADR) never auto-applies even with full autonomy and confidence.
+  const adr = evaluateAgentActionPolicy({
+    actionType: "replace_section_body",
+    autonomyLevel: "act",
+    confidence: 0.99,
+    sectionStatus: "Draft",
+    sectionTitle: "Architecture Decisions / ADRs",
+  });
+  assert.equal(adr.disposition, "propose");
+  assert.equal(adr.contentClass, "architecture_decision");
+
+  // Routine draft: proposes under "suggest", auto-applies only under "act" with high confidence.
+  const base = {
+    actionType: "append_section_paragraph" as const,
+    confidence: 0.92,
+    sectionStatus: "Draft" as const,
+    sectionTitle: "Executive Summary",
+  };
+  assert.equal(evaluateAgentActionPolicy({ ...base, autonomyLevel: "suggest" }).disposition, "propose");
+  assert.equal(evaluateAgentActionPolicy({ ...base, autonomyLevel: "act" }).disposition, "auto_apply");
+  assert.equal(
+    evaluateAgentActionPolicy({ ...base, autonomyLevel: "act", confidence: 0.5 }).disposition,
+    "propose",
+    "confidence below threshold falls back to human Apply",
+  );
+  // replace is never in the auto-apply whitelist even when routine and confident.
+  assert.equal(
+    evaluateAgentActionPolicy({ ...base, actionType: "replace_section_body", autonomyLevel: "act" }).disposition,
+    "propose",
+  );
+});
+
+test("applyProposedAction refuses to overwrite an Approved section", () => {
+  const db = tempDb();
+  setSectionStatus(db, "brs", "exec-summary", "Approved", "Architecture Lead");
+
+  const action = insertProposedAction(db, {
+    payload: {
+      documentId: "brs",
+      paragraph: "The initiative aligns customer journeys, process ownership, and API evidence before FRS sign-off.",
+      sectionId: "exec-summary",
+      status: "AI-generated",
+    },
+    projectId: "default-project",
+    rationale: "Policy enforcement test.",
+    sessionId: String(
+      createChatSession(db, {
+        documentId: "brs",
+        projectId: "default-project",
+        sectionId: "exec-summary",
+        stageKey: "business",
+        title: "Policy Session",
+      }).id,
+    ),
+    title: "Append to approved section",
+    type: "append_section_paragraph",
+  });
+
+  assert.throws(() => applyProposedAction(db, action.id, "Functional Analyst"), /governance policy/i);
+  // Reopening the section lets the change through, proving the block is the gate, not a hard wall.
+  setSectionStatus(db, "brs", "exec-summary", "Reviewed", "Architecture Lead");
+  const applied = applyProposedAction(db, action.id, "Functional Analyst");
+  assert.equal(applied.action.status, "applied");
 
   closeDatabase(db);
 });

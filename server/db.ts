@@ -5,6 +5,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { documentsSeed, projectSeed } from "./seed.js";
 import { publishWorkbenchEvent } from "./events.js";
+import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import {
   assertDocumentReadyText,
   markPayloadDocumentReadiness,
@@ -1117,6 +1118,16 @@ export function applyProposedAction(
 
     if (action.type === "replace_section_body" || action.type === "append_section_paragraph") {
       const current = getSection(db, documentId, sectionId);
+      const policy = evaluateAgentActionPolicy({
+        actionType: action.type,
+        autonomyLevel: getAutonomyLevel(),
+        confidence: action.payload.confidence,
+        sectionStatus: current.status,
+        sectionTitle: current.title,
+      });
+      if (policy.disposition === "block") {
+        throw new HttpError(409, `Blocked by governance policy: ${policy.reason}`);
+      }
       const body =
         action.type === "replace_section_body"
           ? resolvedPayload.body ?? current.body
