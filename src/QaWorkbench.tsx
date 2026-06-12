@@ -51,6 +51,30 @@ function isBddCase(testCase: { bddGiven?: string; bddStatus?: string }) {
   return Boolean(testCase.bddGiven?.trim()) || testCase.bddStatus === "ready" || testCase.bddStatus === "approved";
 }
 
+// One tone vocabulary for every QA status word so colors stay consistent
+// across coverage, runs, and defects.
+function statusPillTone(value: string) {
+  const normalized = value.trim().toLowerCase();
+  if (["covered", "clear", "passed", "pass", "closed", "fixed", "retested"].includes(normalized)) {
+    return "pass";
+  }
+  if (["missing", "open", "failed", "fail", "critical", "high"].includes(normalized)) {
+    return "fail";
+  }
+  if (["blocked", "risk accepted", "triaged", "medium"].includes(normalized)) {
+    return "warn";
+  }
+  return "idle";
+}
+
+function formatRunTime(value: string) {
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  } catch {
+    return value;
+  }
+}
+
 type AdoRemoteRef = {
   adoId?: string;
   kind:
@@ -591,7 +615,7 @@ function QaWorkbench({
         <div className="qa-coverage-head">
           <span>Requirement</span>
           <span>Coverage</span>
-          <span>API</span>
+          <span>API evidence</span>
           <span>Defects</span>
         </div>
         {qa.coverageRows.map((row) => (
@@ -599,6 +623,7 @@ function QaWorkbench({
             key={row.requirementId}
             className={`qa-coverage-row ${row.coverageStatus}`}
             type="button"
+            title={`${row.requirementId}: ${row.requirementTitle}`}
             onClick={() => {
               const matching = qa.testCases.find((testCase) => testCase.requirementId === row.requirementId);
               if (matching) {
@@ -606,13 +631,22 @@ function QaWorkbench({
               }
             }}
           >
-            <span>
-              <strong>{row.requirementId}</strong>
-              {row.requirementTitle}
+            <span className="qa-coverage-req">
+              <span className="qa-req-chip">{row.requirementId}</span>
+              <span className="qa-coverage-title">{row.requirementTitle}</span>
             </span>
-            <span>{row.testCaseCount} cases</span>
-            <span>{row.apiEvidenceStatus}</span>
-            <span>{row.defectStatus}</span>
+            <span className="qa-coverage-cell">
+              <span className={`qa-status-pill ${statusPillTone(row.coverageStatus)}`}>{row.coverageStatus}</span>
+              <em>
+                {row.testCaseCount} case{row.testCaseCount === 1 ? "" : "s"}
+              </em>
+            </span>
+            <span className="qa-coverage-cell">
+              <span className={`qa-status-pill ${statusPillTone(row.apiEvidenceStatus)}`}>{row.apiEvidenceStatus}</span>
+            </span>
+            <span className="qa-coverage-cell">
+              <span className={`qa-status-pill ${statusPillTone(row.defectStatus)}`}>{row.defectStatus}</span>
+            </span>
           </button>
         ))}
       </div>
@@ -790,8 +824,16 @@ function QaWorkbench({
     <section className="qa-panel">
       <div className="qa-panel-heading">
         <strong>Run Evidence</strong>
-        <span>{selectedCase?.runs.length ?? 0} runs</span>
+        <span>
+          {selectedCase?.runs.length ?? 0} run{(selectedCase?.runs.length ?? 0) === 1 ? "" : "s"}
+        </span>
       </div>
+      {selectedCase && (
+        <p className="qa-runs-context">
+          <span className="qa-req-chip">{selectedCase.requirementId}</span>
+          {displayCaseTitle(selectedCase.title, selectedCase.requirementId)}
+        </p>
+      )}
       {evidencePreview && (
         <div className="qa-evidence-preview">
           {evidencePreview.objectUrl ? (
@@ -821,16 +863,23 @@ function QaWorkbench({
         const runEvidence = selectedCase.evidence.filter((item) => item.runId === run.id || item.id === run.evidenceId);
         return (
           <div className={`qa-run-card ${run.status}`} key={run.id}>
-            <div className={`qa-run-row ${run.status}`}>
-              <ShieldCheck size={14} aria-hidden="true" />
-              <span>{run.environment}</span>
-              <strong>{run.status}</strong>
-              <em>{run.actualResult}</em>
-              <button type="button" onClick={() => openEvidencePicker(run.id)} disabled={Boolean(busyAction)}>
+            <div className="qa-run-line">
+              <span className={`qa-status-pill ${statusPillTone(run.status)}`}>{run.status}</span>
+              <span className="qa-env-chip">{run.environment}</span>
+              <em className="qa-run-time">{formatRunTime(run.createdAt)}</em>
+              <button
+                className="qa-attach-button"
+                type="button"
+                onClick={() => openEvidencePicker(run.id)}
+                disabled={Boolean(busyAction)}
+              >
                 <Paperclip size={14} aria-hidden="true" />
                 Attach evidence
               </button>
             </div>
+            <p className="qa-run-result" title={run.actualResult}>
+              {run.actualResult}
+            </p>
             {runEvidence.length ? (
               <div className="qa-run-evidence-list">
                 {runEvidence.map((item) => (
@@ -864,12 +913,15 @@ function QaWorkbench({
         <strong>Defects and Retest</strong>
         <span>{qa.defects.length} defects</span>
       </div>
+      {qa.defects.length === 0 && <p className="qa-empty-evidence">No defects recorded for this project.</p>}
       {qa.defects.map((defect) => (
         <div className={`qa-defect-row ${defect.severity.toLowerCase()}`} key={defect.id}>
           <Bug size={14} aria-hidden="true" />
-          <span>{defect.severity}</span>
-          <strong>{defect.title}</strong>
-          <em>{defect.status}</em>
+          <span className={`qa-status-pill ${statusPillTone(defect.severity)}`}>{defect.severity}</span>
+          <strong className="qa-defect-title" title={defect.title}>
+            {defect.title}
+          </strong>
+          <span className={`qa-status-pill ${statusPillTone(defect.status)}`}>{defect.status}</span>
           {defect.adoBugWebUrl && (
             <a href={defect.adoBugWebUrl} target="_blank" rel="noreferrer">
               ADO

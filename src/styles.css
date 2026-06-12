@@ -4429,16 +4429,52 @@ button {
 
 .qa-coverage-head,
 .qa-coverage-row {
+  align-items: center;
   display: grid;
-  gap: 8px;
-  grid-template-columns: minmax(150px, 1fr) 70px 76px 70px;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) 104px 110px 104px;
 }
 
 .qa-coverage-head {
   color: var(--muted);
   font-size: 0.7rem;
   font-weight: 900;
+  padding: 0 9px;
   text-transform: uppercase;
+}
+
+.qa-coverage-req {
+  align-items: flex-start;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qa-coverage-req .qa-req-chip {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.qa-coverage-title {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text);
+  display: -webkit-box;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+.qa-coverage-cell {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+}
+
+.qa-coverage-cell em {
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-style: normal;
 }
 
 .qa-coverage-row,
@@ -4455,19 +4491,68 @@ button {
   text-align: left;
 }
 
-.qa-coverage-row.covered,
-.qa-run-row.passed {
-  border-color: rgba(0, 168, 98, 0.35);
+.qa-coverage-row {
+  border-left: 3px solid var(--border-soft);
 }
 
-.qa-coverage-row.blocked,
+.qa-coverage-row.covered {
+  border-left-color: #1d9e75;
+}
+
+.qa-coverage-row.blocked {
+  border-left-color: #e08a1e;
+}
+
 .qa-coverage-row.missing {
-  background: rgba(255, 204, 0, 0.1);
-  border-color: var(--chip-border);
+  border-left-color: #d2222d;
 }
 
-.qa-coverage-row strong {
-  display: block;
+.qa-runs-context {
+  align-items: center;
+  color: var(--text);
+  display: flex;
+  font-size: 0.8rem;
+  font-weight: 700;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.qa-run-line {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qa-run-line .qa-attach-button {
+  margin-left: auto;
+}
+
+.qa-env-chip {
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 9px;
+}
+
+.qa-run-time {
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-style: normal;
+}
+
+.qa-run-result {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--muted);
+  display: -webkit-box;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  margin: 6px 0 0;
+  overflow: hidden;
 }
 
 .qa-testcase-list button {
@@ -4480,6 +4565,31 @@ button {
 .qa-testcase-list button strong {
   font-size: 0.82rem;
   line-height: 1.35;
+}
+
+.qa-defect-row {
+  align-items: center;
+  display: grid;
+  gap: 9px;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+}
+
+.qa-defect-row svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.qa-defect-title {
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qa-defect-row a {
+  color: var(--text);
+  font-size: 0.72rem;
+  font-weight: 800;
 }
 
 .qa-case-group {
