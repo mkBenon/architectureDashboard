@@ -21,6 +21,36 @@ type QaRunStatus = "not run" | "passed" | "failed" | "blocked";
 type QaCoverageStatus = "covered" | "missing" | "blocked";
 type QaActiveTab = "Coverage" | "Cases" | "Runs & Evidence" | "Defects" | "ADO";
 
+// Mirrors the server-side cleanScenarioTitle so rows written before the
+// title cleanup (e.g. "BDD: FR-002: Bundle purchase — happy path") also
+// display without redundant prefixes. The requirement id renders as a chip.
+function displayCaseTitle(rawTitle: string, requirementId?: string) {
+  let title = rawTitle.trim();
+  let changed = true;
+  while (changed) {
+    const before = title;
+    title = title
+      .replace(/^bdd\s*[:\-–—]\s*/i, "")
+      .replace(/^(?:tc|ts)[- ]?(?:fr|req|br)[- ]?\d{1,4}\s*[:\-–—.]?\s*/i, "")
+      .replace(/^(?:fr|req|br)[- ]?\d{1,4}\s*[:\-–—.]?\s*/i, "")
+      .trim();
+    if (requirementId) {
+      title = title
+        .replace(new RegExp(`^${requirementId.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")}\\s*[:\\-–—.]?\\s*`, "i"), "")
+        .trim();
+    }
+    changed = before !== title;
+  }
+  if (!title) {
+    return rawTitle.trim();
+  }
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+function isBddCase(testCase: { bddGiven?: string; bddStatus?: string }) {
+  return Boolean(testCase.bddGiven?.trim()) || testCase.bddStatus === "ready" || testCase.bddStatus === "approved";
+}
+
 type AdoRemoteRef = {
   adoId?: string;
   kind:
@@ -225,6 +255,18 @@ function QaWorkbench({
     () => qa?.coverageRows.filter((row) => row.coverageStatus !== "covered") ?? [],
     [qa?.coverageRows],
   );
+  const groupedTestCases = useMemo(() => {
+    const groups = new Map<string, QaTestCase[]>();
+    for (const testCase of qa?.testCases ?? []) {
+      const key = testCase.requirementId || "Unmapped";
+      const list = groups.get(key) ?? [];
+      list.push(testCase);
+      groups.set(key, list);
+    }
+    return [...groups.entries()].sort(([left], [right]) =>
+      left.localeCompare(right, undefined, { numeric: true }),
+    );
+  }, [qa?.testCases]);
 
   useEffect(() => {
     void loadQa().catch((error) => {
@@ -597,29 +639,42 @@ function QaWorkbench({
         </div>
       </details>
       <div className="qa-testcase-list">
-        {qa.testCases.map((testCase) => (
-          <button
-            className={testCase.id === selectedCase?.id ? "selected" : ""}
-            key={testCase.id}
-            type="button"
-            onClick={() => setSelectedCaseId(testCase.id)}
-          >
-            <span className="qa-req-chip">{testCase.requirementId}</span>
-            <strong>{testCase.title}</strong>
-            <span
-              className={`qa-status-pill ${
-                testCase.status === "passed"
-                  ? "pass"
-                  : testCase.status === "failed"
-                    ? "fail"
-                    : testCase.status === "blocked"
-                      ? "warn"
-                      : "idle"
-              }`}
-            >
-              {testCase.status}
-            </span>
-          </button>
+        {groupedTestCases.map(([requirementId, cases]) => (
+          <div className="qa-case-group" key={requirementId}>
+            <div className="qa-case-group-header">
+              <span className="qa-req-chip">{requirementId}</span>
+              <em>
+                {cases.length} case{cases.length === 1 ? "" : "s"}
+                {cases.some(isBddCase) ? ` · ${cases.filter(isBddCase).length} BDD` : ""}
+              </em>
+            </div>
+            {cases.map((testCase) => (
+              <button
+                className={testCase.id === selectedCase?.id ? "selected" : ""}
+                key={testCase.id}
+                type="button"
+                onClick={() => setSelectedCaseId(testCase.id)}
+              >
+                <strong>
+                  {displayCaseTitle(testCase.title, testCase.requirementId)}
+                  {isBddCase(testCase) && <span className="qa-bdd-flag">BDD</span>}
+                </strong>
+                <span
+                  className={`qa-status-pill ${
+                    testCase.status === "passed"
+                      ? "pass"
+                      : testCase.status === "failed"
+                        ? "fail"
+                        : testCase.status === "blocked"
+                          ? "warn"
+                          : "idle"
+                  }`}
+                >
+                  {testCase.status}
+                </span>
+              </button>
+            ))}
+          </div>
         ))}
       </div>
     </section>
@@ -630,7 +685,10 @@ function QaWorkbench({
       {selectedCase ? (
         <>
           <div className="qa-panel-heading">
-            <strong>{selectedCase.title}</strong>
+            <strong>
+              <span className="qa-req-chip">{selectedCase.requirementId}</span>{" "}
+              {displayCaseTitle(selectedCase.title, selectedCase.requirementId)}
+            </strong>
             <span>{selectedCase.priority} · {selectedCase.status}</span>
           </div>
           <div className="qa-detail-block">

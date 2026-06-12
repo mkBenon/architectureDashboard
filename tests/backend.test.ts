@@ -7,6 +7,7 @@ import {
   applyProposedAction,
   buildChatContext,
   attachSectionReference,
+  cleanScenarioTitle,
   clearSeedQaArtifacts,
   closeDatabase,
   completeAgentRun,
@@ -2504,5 +2505,33 @@ test("deleting a project cascades its monitor findings", () => {
     (db.prepare("select count(*) c from monitor_findings where project_id = ?").get(projectId) as { c: number }).c,
     0,
   );
+  closeDatabase(db);
+});
+
+test("BDD titles are generated clean: no BDD/requirement-id prefixes duplicating the chip", () => {
+  // The canonical cleaner handles every legacy prefix pattern.
+  assert.equal(
+    cleanScenarioTitle("BDD: FR-002: Bundle purchase — happy path", "FR-002"),
+    "Bundle purchase — happy path",
+  );
+  assert.equal(cleanScenarioTitle("FR-001 Balance enquiry journey", "FR-001"), "Balance enquiry journey");
+  assert.equal(cleanScenarioTitle("TC-FR-001: Balance enquiry success"), "Balance enquiry success");
+  assert.equal(cleanScenarioTitle("bdd - br-003 monthly export behaviour", "BR-003"), "Monthly export behaviour");
+  assert.equal(cleanScenarioTitle("Already clean behaviour"), "Already clean behaviour");
+  assert.equal(cleanScenarioTitle("FR-001", "FR-001"), "FR-001", "id-only titles fall back to the raw value");
+
+  // Generated BDD coverage produces clean titles end to end. Seeded demo cases
+  // are untouched here (display-side normalisation covers them in the UI), so
+  // assert only on cases this generation run created or retitled.
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+  const before = new Map(getQaWorkbench(db, projectId).testCases.map((testCase) => [testCase.id, testCase.title]));
+  const qa = generateBddFromRequirements(db, projectId, "QA Lead");
+  const touched = qa.testCases.filter((testCase) => before.get(testCase.id) !== testCase.title);
+  assert.ok(touched.length > 0, "BDD generation created or retitled cases");
+  for (const testCase of touched) {
+    assert.doesNotMatch(testCase.title, /^bdd\b/i, `"${testCase.title}" must not start with BDD`);
+    assert.doesNotMatch(testCase.title, /^(?:tc[- ]?)?(?:fr|br|req)[- ]?\d/i, `"${testCase.title}" must not start with a requirement id`);
+  }
   closeDatabase(db);
 });

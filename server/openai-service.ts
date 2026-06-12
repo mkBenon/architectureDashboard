@@ -743,9 +743,7 @@ function buildBddDrafts(prompt: string, context: ChatContext): BddDraft[] {
   const requirementId = requirementMatch?.[1]?.toUpperCase() ?? "FR-BDD";
   const isApi = /\b(api|contract|curl|200|201|400|401|unauthori[sz]ed|validation)\b/i.test(source);
   const isBundle = /\b(bundle|order|purchase|buy|product offering)\b/i.test(source);
-  const scenarioTitle = isBundle
-    ? `${requirementId} Bundle purchase behaviour`
-    : `${requirementId} ${sectionTitle} behaviour`;
+  const scenarioTitle = isBundle ? "Bundle purchase behaviour" : `${sectionTitle} behaviour`;
 
   return normalizeBddDrafts(
     [
@@ -891,6 +889,7 @@ export function buildSystemPrompt(context: ChatContext) {
     "If the user asks for alternatives, put alternatives in assistantMessage and put one recommended final version in documentDraft.",
     "If the user asks for a PlantUML, Mermaid, sequence, flow, actor, or persona diagram, include it in visualDrafts and do not put diagram source into documentDraft unless the user explicitly asks for source text as prose.",
     "If the active stage is Quality Engineering and the user asks for BDD, UAT, behaviour, scenarios, test cases, API cases, or Given/When/Then, include bddDrafts. Keep BDD structured in bddDrafts, not documentDraft.",
+    "bddDrafts scenarioTitle must be a short behaviour name only (e.g. \"Balance enquiry — happy path\"). Never prefix it with \"BDD\", \"TC\", or the requirement id — requirementId is a separate field and is shown as a chip in the UI.",
     "If the user asks to update, edit, rewrite, or append an already-added suggestion, use the pending proposal and current section body as the source material.",
     "Do not claim that a document was updated; proposed actions require human Apply.",
     "Stage context boundary: answer only from the active stage documents listed below. Uploaded sources may contain other stage material; ignore anything outside the active stage unless the user explicitly asks to compare stages.",
@@ -1030,7 +1029,7 @@ function normalizeBddDrafts(rawDrafts: unknown[], context: ChatContext): BddDraf
       const scenarioTitle =
         typeof draft.scenarioTitle === "string" && draft.scenarioTitle.trim()
           ? draft.scenarioTitle.trim()
-          : `${requirementId} ${sectionTitle} behaviour`;
+          : `${sectionTitle} behaviour`;
       const given = cleanBddClause(draft.given, "given");
       const when = cleanBddClause(draft.when, "when");
       const then = cleanBddClause(draft.then, "then");

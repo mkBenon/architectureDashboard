@@ -2223,7 +2223,7 @@ export function generateQaFromRequirements(
         scenarioId,
         projectId,
         requirement.id,
-        `${requirement.id} ${requirement.title}`,
+        cleanScenarioTitle(requirement.title, requirement.id),
         `Validate the customer and operations outcome for ${requirement.title.toLowerCase()}.`,
         requirement.id === "FR-002" ? "High" : "Medium",
         "covered",
@@ -2238,7 +2238,7 @@ export function generateQaFromRequirements(
         projectId,
         scenarioId,
         requirement.id,
-        `TC-${requirement.id}: ${requirement.title}`,
+        cleanScenarioTitle(requirement.title, requirement.id),
         "Approved FRS requirement, acceptance criteria, API contract evidence where applicable, and valid synthetic test data are available.",
         requirement.id === "FR-002"
           ? "Bundle purchase returns a documented fulfilment outcome and API evidence can be traced to the acceptance criterion."
@@ -4941,6 +4941,30 @@ function extractFunctionalRequirements(db: WorkbenchDb, projectId: string) {
   ];
 }
 
+// Titles render next to a requirement chip and a BDD badge, so "BDD:" and
+// requirement-id prefixes in the text itself are pure noise. One canonical
+// cleaner keeps every generator consistent.
+export function cleanScenarioTitle(rawTitle: string, requirementId?: string) {
+  let title = rawTitle.trim();
+  let changed = true;
+  while (changed) {
+    const before = title;
+    title = title
+      .replace(/^bdd\s*[:\-–—]\s*/i, "")
+      .replace(/^(?:tc|ts)[- ]?(?:fr|req|br)[- ]?\d{1,4}\s*[:\-–—.]?\s*/i, "")
+      .replace(/^(?:fr|req|br)[- ]?\d{1,4}\s*[:\-–—.]?\s*/i, "")
+      .trim();
+    if (requirementId) {
+      title = title.replace(new RegExp(`^${requirementId.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")}\\s*[:\\-–—.]?\\s*`, "i"), "").trim();
+    }
+    changed = before !== title;
+  }
+  if (!title) {
+    return rawTitle.trim() || "Behaviour scenario";
+  }
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
 function buildBddDraftForRequirement(
   requirement: { acceptanceCriteria?: string; id: string; title: string },
   target: { scenarioId?: string; testCaseId?: string } = {},
@@ -4956,7 +4980,7 @@ function buildBddDraftForRequirement(
     requirementId: requirement.id,
     rule: `${requirement.id} ${requirementTitle}`,
     scenarioId: target.scenarioId,
-    scenarioTitle: `${requirement.id} ${requirementTitle}`,
+    scenarioTitle: cleanScenarioTitle(requirementTitle, requirement.id),
     tags: ["BDD", "QA", requirement.id, isBundlePurchase ? "API Contract" : "FRS"].filter(Boolean),
     testCaseId: target.testCaseId,
     then: isBundlePurchase
@@ -4971,6 +4995,7 @@ function buildBddDraftForRequirement(
 function upsertBddDraft(db: WorkbenchDb, projectId: string, draft: BddDraft, actorRole: string) {
   const normalized = normalizeBddDraft(draft);
   const requirementId = normalized.requirementId ?? "FR-BDD";
+  const caseTitle = cleanScenarioTitle(normalized.scenarioTitle, requirementId);
   const scenarioId = scopedProjectArtifactId(projectId, normalized.scenarioId ?? `scenario-${slugifyId(requirementId)}`);
   const testCaseId =
     scopedProjectArtifactId(
@@ -4993,7 +5018,7 @@ function upsertBddDraft(db: WorkbenchDb, projectId: string, draft: BddDraft, act
     scenarioId,
     projectId,
     requirementId,
-    normalized.scenarioTitle,
+    caseTitle,
     "BDD-ready behaviour scenario generated from the selected requirement or QA prompt.",
     normalized.feature,
     normalized.rule,
@@ -5015,7 +5040,7 @@ function upsertBddDraft(db: WorkbenchDb, projectId: string, draft: BddDraft, act
       expectedResult: normalized.then,
       preconditions: normalized.given,
       status: "ready",
-      title: `BDD: ${normalized.scenarioTitle}`,
+      title: caseTitle,
     });
   } else {
     createQaTestCase(db, projectId, {
@@ -5045,7 +5070,7 @@ function upsertBddDraft(db: WorkbenchDb, projectId: string, draft: BddDraft, act
           order: 2,
         },
       ],
-      title: `BDD: ${normalized.scenarioTitle}`,
+      title: caseTitle,
     });
   }
 
