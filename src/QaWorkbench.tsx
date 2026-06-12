@@ -604,9 +604,21 @@ function QaWorkbench({
             type="button"
             onClick={() => setSelectedCaseId(testCase.id)}
           >
-            <span>{testCase.requirementId}</span>
+            <span className="qa-req-chip">{testCase.requirementId}</span>
             <strong>{testCase.title}</strong>
-            <em>{testCase.status}</em>
+            <span
+              className={`qa-status-pill ${
+                testCase.status === "passed"
+                  ? "pass"
+                  : testCase.status === "failed"
+                    ? "fail"
+                    : testCase.status === "blocked"
+                      ? "warn"
+                      : "idle"
+              }`}
+            >
+              {testCase.status}
+            </span>
           </button>
         ))}
       </div>
@@ -635,19 +647,25 @@ function QaWorkbench({
               <span>{selectedCase.bddStatus}</span>
             </div>
             <div className="qa-bdd-context">
-              <span>Feature: {selectedScenario?.bddFeature || "Quality Engineering behaviour coverage"}</span>
-              <span>Rule: {selectedScenario?.bddRule || selectedCase.requirementId}</span>
+              <div>
+                <span className="mini-label">Feature</span>
+                <p>{selectedScenario?.bddFeature || "Quality Engineering behaviour coverage"}</p>
+              </div>
+              <div>
+                <span className="mini-label">Rule</span>
+                <p>{selectedScenario?.bddRule || selectedCase.requirementId}</p>
+              </div>
             </div>
             <div className="qa-bdd-grid">
-              <div>
+              <div className="qa-bdd-step given">
                 <span>Given</span>
                 <p>{selectedCase.bddGiven || selectedCase.preconditions}</p>
               </div>
-              <div>
+              <div className="qa-bdd-step when">
                 <span>When</span>
                 <p>{selectedCase.bddWhen || selectedCase.steps[0]?.action || "the behaviour is executed"}</p>
               </div>
-              <div>
+              <div className="qa-bdd-step then">
                 <span>Then</span>
                 <p>{selectedCase.bddThen || selectedCase.expectedResult}</p>
               </div>
