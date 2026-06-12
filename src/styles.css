@@ -1776,6 +1776,63 @@ button {
   }
 }
 
+.agent-steps-live {
+  margin: 4px 0 2px;
+}
+
+.agent-steps-trace {
+  margin: 4px 0 2px;
+}
+
+.agent-steps-trace summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.agent-steps {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.agent-step {
+  align-items: center;
+  color: var(--text);
+  display: flex;
+  font-size: 0.78rem;
+  gap: 7px;
+}
+
+.agent-step svg {
+  color: #1d9e75;
+  flex-shrink: 0;
+}
+
+.agent-step.error svg {
+  color: #d2222d;
+}
+
+.agent-step em {
+  color: var(--muted);
+  font-style: normal;
+}
+
+.agent-steps-live .agent-step:last-child {
+  animation: agent-step-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes agent-step-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
 .message-attachments {
   display: flex;
   flex-wrap: wrap;

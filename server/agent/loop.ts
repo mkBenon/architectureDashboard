@@ -9,7 +9,38 @@ const MAX_TOOL_CALLS = Number(process.env.AGENT_MAX_TOOL_CALLS ?? 8);
 
 type ImageInput = { detail: "auto"; image_url: string; type: "input_image" };
 
-export type AgentToolEvent = { name: string; ok: boolean };
+export type AgentToolEvent = { detail?: string; label: string; name: string; ok: boolean };
+
+const TOOL_LABELS: Record<string, string> = {
+  check_brs_completeness: "Checking BRS completeness",
+  check_brs_frs_coverage: "Checking BRS→FRS coverage",
+  get_traceability: "Checking traceability",
+  list_stage_outline: "Reading the document outline",
+  list_standards_documents: "Consulting the standards library",
+  read_qa_summary: "Reviewing QA state",
+  read_section: "Reading a section",
+  search_references: "Searching reference materials",
+  validate_document_draft: "Self-checking the draft",
+};
+
+function toolLabel(name: string) {
+  return TOOL_LABELS[name] ?? `Using ${name.replace(/_/g, " ")}`;
+}
+
+function summarizeToolArgs(name: string, argsJson: string): string | undefined {
+  try {
+    const args = JSON.parse(argsJson) as Record<string, unknown>;
+    if (name === "read_section" && typeof args.sectionId === "string" && args.sectionId.trim()) {
+      return String(args.sectionId);
+    }
+    if (name === "search_references" && typeof args.query === "string" && args.query.trim()) {
+      return `"${String(args.query).slice(0, 48)}"`;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type AgentLoopParams = {
   client: OpenAI;
@@ -105,8 +136,14 @@ export async function runAgentLoop(
       }
       toolCalls += 1;
       const toolName = String(call.name ?? "");
-      const output = executeAgentTool(db, context, toolName, String(call.arguments ?? "{}"));
-      hooks.onToolEvent?.({ name: toolName, ok: !output.startsWith('{"error"') });
+      const rawArgs = String(call.arguments ?? "{}");
+      const output = executeAgentTool(db, context, toolName, rawArgs);
+      hooks.onToolEvent?.({
+        detail: summarizeToolArgs(toolName, rawArgs),
+        label: toolLabel(toolName),
+        name: toolName,
+        ok: !output.startsWith('{"error"'),
+      });
       input.push({ call_id: callId, output, type: "function_call_output" });
     }
   }

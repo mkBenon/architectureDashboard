@@ -64,6 +64,14 @@ type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
 
 type AssistantSource = "model" | "fallback";
 
+type AgentStepView = {
+  detail?: string;
+  label: string;
+  name: string;
+  ordinal: number;
+  status: "ok" | "error";
+};
+
 type AuthUser = {
   displayName: string;
   email: string;
@@ -108,6 +116,7 @@ type ChatMessage = {
   text: string;
   attachments?: string[];
   source?: AssistantSource;
+  steps?: AgentStepView[];
 };
 
 type UploadedDocument = {
@@ -2652,6 +2661,21 @@ function App() {
             ),
           );
         },
+        onStep: (step) => {
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantMessageId
+                ? {
+                    ...message,
+                    steps: [
+                      ...(message.steps ?? []).filter((item) => item.ordinal !== step.ordinal),
+                      step,
+                    ].sort((left, right) => left.ordinal - right.ordinal),
+                  }
+                : message,
+            ),
+          );
+        },
         onDone: (payload) => {
           setMessages((current) =>
             current.map((message) =>
@@ -4083,8 +4107,8 @@ function App() {
 
           <div className="chat-stream" aria-label="Conversation">
             {messages.map((message) => {
-              const isThinking =
-                message.id === streamingMessageId && isStreaming && !message.text.trim();
+              const isActiveStream = message.id === streamingMessageId && isStreaming;
+              const isThinking = isActiveStream && !message.text.trim();
               return (
               <div key={message.id} className={`message ${message.role}`}>
                 <span className="message-role">
@@ -4102,6 +4126,9 @@ function App() {
                     </span>
                   ) : null}
                 </span>
+                {message.role === "assistant" && message.steps?.length ? (
+                  <AgentStepsTrace steps={message.steps} live={isActiveStream} />
+                ) : null}
                 {isThinking ? (
                   <div className="assistant-thinking" role="status" aria-live="polite">
                     <span className="thinking-dots" aria-hidden="true">
@@ -4109,7 +4136,9 @@ function App() {
                       <span />
                       <span />
                     </span>
-                    <span className="thinking-label">Reviewing the workbench and drafting…</span>
+                    <span className="thinking-label">
+                      {message.steps?.length ? "Working through the workbench…" : "Reviewing the workbench and drafting…"}
+                    </span>
                   </div>
                 ) : (
                   <p>
@@ -5871,6 +5900,43 @@ function AuthOverlay({
   );
 }
 
+function AgentStepsTrace({ live, steps }: { live: boolean; steps: AgentStepView[] }) {
+  const list = (
+    <ul className="agent-steps">
+      {steps.map((step) => (
+        <li key={step.ordinal} className={`agent-step ${step.status}`}>
+          {step.status === "ok" ? (
+            <CheckCircle2 size={13} aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={13} aria-hidden="true" />
+          )}
+          <span>
+            {step.label}
+            {step.detail ? <em> · {step.detail}</em> : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+
+  if (live) {
+    return (
+      <div className="agent-steps-live" aria-label="Agent activity">
+        {list}
+      </div>
+    );
+  }
+
+  return (
+    <details className="agent-steps-trace">
+      <summary>
+        Agent activity · {steps.length} step{steps.length === 1 ? "" : "s"}
+      </summary>
+      {list}
+    </details>
+  );
+}
+
 function PolicyHold({ action }: { action: ProposedAction }) {
   const policy = action.payload.policy;
   if (!policy || policy.disposition !== "block") {
@@ -6603,6 +6669,7 @@ async function readSseStream(
     onDelta: (delta: string) => void;
     onDone?: (payload: { messageId?: string; source?: AssistantSource; text?: string }) => void;
     onError: (error: string) => void;
+    onStep?: (step: AgentStepView) => void;
   },
 ) {
   const reader = body.getReader();
@@ -6648,6 +6715,8 @@ async function readSseStream(
         handlers.onAction(data as ProposedAction);
       } else if (eventName === "message.done") {
         handlers.onDone?.(data as { messageId?: string; source?: AssistantSource; text?: string });
+      } else if (eventName === "agent.step") {
+        handlers.onStep?.(data as AgentStepView);
       } else if (eventName === "error") {
         handlers.onError(String(data.error ?? "Chat stream failed."));
       }

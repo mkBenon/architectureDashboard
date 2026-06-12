@@ -43,6 +43,7 @@ import {
   createStandardsDocument,
   deleteProject,
   deleteStandardsDocument,
+  listAgentRuns,
   generateBddFromRequirements,
   generateQaFromRequirements,
   GLOBAL_STANDARDS_SCOPE_ID,
@@ -642,6 +643,12 @@ app.get("/api/chat/sessions/:sessionId/messages", async (request) => {
   return { messages: listChatMessages(db, sessionId) };
 });
 
+app.get("/api/projects/:projectId/agent-runs", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { agentRuns: listAgentRuns(db, projectId) };
+});
+
 app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
   const { sessionId } = request.params as { sessionId: string };
   const body = (request.body ?? {}) as {
@@ -674,6 +681,7 @@ app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
         onAction: (action) => writeEvent("action.proposed", action),
         onDelta: (delta) => writeEvent("message.delta", { delta }),
         onDone: (payload) => writeEvent("message.done", payload),
+        onStep: (step) => writeEvent("agent.step", step),
       },
     );
   } catch (error) {

@@ -9,7 +9,9 @@ import {
   attachSectionReference,
   clearSeedQaArtifacts,
   closeDatabase,
+  completeAgentRun,
   countUsers,
+  createAgentRun,
   createAuditEvent,
   createAuthSession,
   createDatabase,
@@ -42,6 +44,7 @@ import {
   getWorkbench,
   insertProposedAction,
   listAdoRemoteRefs,
+  listAgentRuns,
   listInboxActions,
   listProjects,
   listReferenceMaterials,
@@ -52,6 +55,7 @@ import {
   patchSection,
   reconcileSeedDocuments,
   reconcileSeedQaArtifacts,
+  recordAgentStep,
   rejectProposedAction,
   revertAppliedAction,
   renderSectionVisual,
@@ -2339,4 +2343,70 @@ test("advice-only structured answers are detected so no proposal is created", ()
   );
   assert.ok(withVisuals);
   assert.equal(isAdviceOnlyAnswer(withVisuals), false);
+});
+
+test("agent runs persist tool steps in order and expose them via listAgentRuns", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+
+  const run = createAgentRun(db, { projectId, prompt: "Draft the architecture context", sessionId: "session-1" });
+  const first = recordAgentStep(db, run.id, {
+    kind: "tool",
+    label: "Reading a section",
+    name: "read_section",
+    status: "ok",
+  });
+  const second = recordAgentStep(db, run.id, {
+    detail: '"eTOM"',
+    kind: "tool",
+    label: "Searching reference materials",
+    name: "search_references",
+    status: "ok",
+  });
+  recordAgentStep(db, run.id, {
+    kind: "tool",
+    label: "Self-checking the draft",
+    name: "validate_document_draft",
+    status: "error",
+  });
+  assert.equal(first.ordinal, 1);
+  assert.equal(second.ordinal, 2);
+  completeAgentRun(db, run.id, { messageId: "message-1", source: "model", status: "completed" });
+
+  const runs = listAgentRuns(db, projectId);
+  const stored = runs.find((item) => item.id === run.id);
+  assert.ok(stored, "run is listed");
+  assert.equal(stored?.status, "completed");
+  assert.equal(stored?.source, "model");
+  assert.equal(stored?.messageId, "message-1");
+  assert.equal(stored?.stepCount, 3);
+  assert.deepEqual(
+    stored?.steps.map((step) => step.name),
+    ["read_section", "search_references", "validate_document_draft"],
+    "steps preserve call order",
+  );
+  assert.equal(stored?.steps[1].detail, '"eTOM"');
+  assert.equal(stored?.steps[2].status, "error");
+
+  closeDatabase(db);
+});
+
+test("deleting a project cascades its agent runs and steps", () => {
+  const db = tempDb();
+  const project = createProject(db, "Run Cascade Project");
+  const projectId = String(project.id);
+  const run = createAgentRun(db, { projectId, prompt: "x" });
+  recordAgentStep(db, run.id, { kind: "tool", label: "Reading a section", name: "read_section", status: "ok" });
+
+  deleteProject(db, projectId);
+  assert.equal(
+    (db.prepare("select count(*) c from agent_runs where project_id = ?").get(projectId) as { c: number }).c,
+    0,
+  );
+  assert.equal(
+    (db.prepare("select count(*) c from agent_steps where run_id = ?").get(run.id) as { c: number }).c,
+    0,
+    "steps cascade with the run",
+  );
+  closeDatabase(db);
 });

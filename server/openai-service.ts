@@ -1,11 +1,13 @@
 import OpenAI from "openai";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
-import { runAgentLoop } from "./agent/loop.js";
+import { runAgentLoop, type AgentToolEvent } from "./agent/loop.js";
 import { clampConfidence, isAdviceOnlyAnswer, parseAssistantAnswer } from "./agent/schema.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
+  completeAgentRun,
+  createAgentRun,
   GLOBAL_STANDARDS_SCOPE_ID,
   getChatSession,
   getProject,
@@ -13,6 +15,7 @@ import {
   insertChatMessage,
   insertProposedAction,
   listReferenceMaterials,
+  recordAgentStep,
   type WorkbenchDb,
 } from "./db.js";
 import fs from "node:fs/promises";
@@ -24,10 +27,19 @@ import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, Sect
 
 export type AssistantSource = "model" | "fallback";
 
+export type AssistantStepEvent = {
+  detail?: string;
+  label: string;
+  name: string;
+  ordinal: number;
+  status: "ok" | "error";
+};
+
 type StreamCallbacks = {
   onAction: (action: ProposedAction) => void;
   onDelta: (delta: string) => void;
   onDone: (payload: { messageId: string; source: AssistantSource; text: string }) => void;
+  onStep: (step: AssistantStepEvent) => void;
 };
 
 export async function streamAssistantResponse(
@@ -59,16 +71,39 @@ export async function streamAssistantResponse(
   });
 
   const promptScopedContext = retargetChatContextForPrompt(db, prompt, chatContext);
+  const run = createAgentRun(db, { projectId, prompt, sessionId });
+  const onStep = (event: AgentToolEvent) => {
+    const recorded = recordAgentStep(db, run.id, {
+      detail: event.detail,
+      kind: "tool",
+      label: event.label,
+      name: event.name,
+      status: event.ok ? "ok" : "error",
+    });
+    callbacks.onStep({
+      detail: recorded.detail,
+      label: recorded.label,
+      name: recorded.name,
+      ordinal: recorded.ordinal,
+      status: recorded.status,
+    });
+  };
   const { action: actionDraft, source, text } = await streamAssistantGeneration(
     db,
     prompt,
     promptScopedContext,
     callbacks.onDelta,
+    onStep,
   );
   const assistantMessage = insertChatMessage(db, {
     role: "assistant",
     sessionId,
     text,
+  });
+  completeAgentRun(db, run.id, {
+    messageId: assistantMessage.id,
+    source,
+    status: source === "model" ? "completed" : "fallback",
   });
   if (actionDraft) {
     const action = insertProposedAction(db, {
@@ -95,6 +130,7 @@ async function streamAssistantGeneration(
   prompt: string,
   context: ChatContext,
   onDelta: (delta: string) => void,
+  onStep?: (event: AgentToolEvent) => void,
 ): Promise<{
   action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   source: AssistantSource;
@@ -129,7 +165,10 @@ async function streamAssistantGeneration(
       },
       {
         onDelta,
-        onToolEvent: (event) => console.log(`[agent.tool] ${event.name} ${event.ok ? "ok" : "error"}`),
+        onToolEvent: (event) => {
+          console.log(`[agent.tool] ${event.name} ${event.ok ? "ok" : "error"}`);
+          onStep?.(event);
+        },
       },
     );
 

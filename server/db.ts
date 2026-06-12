@@ -3129,6 +3129,102 @@ function mapUserRow(row: Record<string, unknown>): WorkbenchUser {
   };
 }
 
+export type AgentStepRecord = {
+  createdAt: string;
+  detail?: string;
+  id: string;
+  kind: string;
+  label: string;
+  name: string;
+  ordinal: number;
+  status: "ok" | "error";
+};
+
+export type AgentRunRecord = {
+  completedAt?: string;
+  createdAt: string;
+  id: string;
+  messageId?: string;
+  projectId: string;
+  prompt: string;
+  sessionId?: string;
+  source?: string;
+  status: string;
+  stepCount: number;
+  steps: AgentStepRecord[];
+};
+
+export function createAgentRun(
+  db: WorkbenchDb,
+  input: { projectId: string; prompt: string; sessionId?: string },
+) {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    `insert into agent_runs (id, project_id, session_id, prompt, status, step_count, created_at)
+     values (?, ?, ?, ?, 'running', 0, ?)`,
+  ).run(id, input.projectId, input.sessionId ?? null, input.prompt, now);
+  return { createdAt: now, id };
+}
+
+export function recordAgentStep(
+  db: WorkbenchDb,
+  runId: string,
+  step: { detail?: string; kind: string; label: string; name: string; status: "ok" | "error" },
+): AgentStepRecord {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const countRow = db.prepare("select count(*) as count from agent_steps where run_id = ?").get(runId) as {
+    count: number;
+  };
+  const ordinal = Number(countRow.count) + 1;
+  db.prepare(
+    `insert into agent_steps (id, run_id, ordinal, kind, name, label, detail, status, created_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, runId, ordinal, step.kind, step.name, step.label, step.detail ?? null, step.status, now);
+  db.prepare("update agent_runs set step_count = ? where id = ?").run(ordinal, runId);
+  return { createdAt: now, detail: step.detail, id, kind: step.kind, label: step.label, name: step.name, ordinal, status: step.status };
+}
+
+export function completeAgentRun(
+  db: WorkbenchDb,
+  runId: string,
+  input: { messageId?: string; source?: string; status: string },
+) {
+  db.prepare(
+    "update agent_runs set status = ?, source = ?, message_id = ?, completed_at = ? where id = ?",
+  ).run(input.status, input.source ?? null, input.messageId ?? null, new Date().toISOString(), runId);
+}
+
+export function listAgentRuns(db: WorkbenchDb, projectId: string, limit = 20): AgentRunRecord[] {
+  const runs = db
+    .prepare("select * from agent_runs where project_id = ? order by created_at desc limit ?")
+    .all(projectId, limit) as Array<Record<string, unknown>>;
+  const stepStmt = db.prepare("select * from agent_steps where run_id = ? order by ordinal");
+  return runs.map((run) => ({
+    completedAt: typeof run.completed_at === "string" ? run.completed_at : undefined,
+    createdAt: String(run.created_at),
+    id: String(run.id),
+    messageId: typeof run.message_id === "string" ? run.message_id : undefined,
+    projectId: String(run.project_id),
+    prompt: String(run.prompt),
+    sessionId: typeof run.session_id === "string" ? run.session_id : undefined,
+    source: typeof run.source === "string" ? run.source : undefined,
+    status: String(run.status),
+    stepCount: Number(run.step_count ?? 0),
+    steps: (stepStmt.all(run.id) as Array<Record<string, unknown>>).map((step) => ({
+      createdAt: String(step.created_at),
+      detail: typeof step.detail === "string" ? step.detail : undefined,
+      id: String(step.id),
+      kind: String(step.kind),
+      label: String(step.label),
+      name: String(step.name),
+      ordinal: Number(step.ordinal),
+      status: step.status === "error" ? "error" : "ok",
+    })),
+  }));
+}
+
 export function insertWebhookEvent(
   db: WorkbenchDb,
   input: {
@@ -3892,6 +3988,31 @@ function migrate(db: WorkbenchDb) {
       user_id text not null references users(id) on delete cascade,
       created_at text not null,
       expires_at text not null
+    );
+
+    create table if not exists agent_runs (
+      id text primary key,
+      project_id text not null references projects(id) on delete cascade,
+      session_id text,
+      message_id text,
+      prompt text not null,
+      status text not null,
+      source text,
+      step_count integer not null default 0,
+      created_at text not null,
+      completed_at text
+    );
+
+    create table if not exists agent_steps (
+      id text primary key,
+      run_id text not null references agent_runs(id) on delete cascade,
+      ordinal integer not null,
+      kind text not null,
+      name text not null,
+      label text not null,
+      detail text,
+      status text not null,
+      created_at text not null
     );
   `);
   ensureColumn(db, "projects", "ado_project_name", "text");
