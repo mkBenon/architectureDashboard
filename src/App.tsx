@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
+  ChevronDown,
   Columns3,
   Database,
   Download,
@@ -1632,6 +1633,8 @@ function App() {
   const [currentRole, setCurrentRole] = useState("Functional Analyst");
   const [governanceMessage, setGovernanceMessage] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [collapsedDraftIds, setCollapsedDraftIds] = useState<Set<string>>(new Set());
   const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
@@ -2578,6 +2581,7 @@ function App() {
     }
 
     setIsStreaming(true);
+    setStreamingMessageId(assistantMessageId);
     setGovernanceMessage("");
 
     try {
@@ -2680,6 +2684,7 @@ function App() {
       );
     } finally {
       setIsStreaming(false);
+      setStreamingMessageId(null);
     }
   };
 
@@ -4077,7 +4082,10 @@ function App() {
           </div>
 
           <div className="chat-stream" aria-label="Conversation">
-            {messages.map((message) => (
+            {messages.map((message) => {
+              const isThinking =
+                message.id === streamingMessageId && isStreaming && !message.text.trim();
+              return (
               <div key={message.id} className={`message ${message.role}`}>
                 <span className="message-role">
                   {message.role === "assistant" ? "Assistant" : "You"}
@@ -4094,7 +4102,23 @@ function App() {
                     </span>
                   ) : null}
                 </span>
-                <p>{message.text}</p>
+                {isThinking ? (
+                  <div className="assistant-thinking" role="status" aria-live="polite">
+                    <span className="thinking-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span className="thinking-label">Reviewing the workbench and drafting…</span>
+                  </div>
+                ) : (
+                  <p>
+                    {message.text}
+                    {message.id === streamingMessageId && isStreaming && message.text ? (
+                      <span className="streaming-caret" aria-hidden="true" />
+                    ) : null}
+                  </p>
+                )}
                 {message.attachments?.length ? (
                   <div className="message-attachments" aria-label="Message attachments">
                     {message.attachments.map((attachment) => (
@@ -4106,7 +4130,8 @@ function App() {
                   </div>
                 ) : null}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <details className="agent-disclosure">
@@ -4271,8 +4296,10 @@ function App() {
 
                 {selectedSectionPendingActions.length > 0 && (
                   <div className="section-ai-preview" aria-label="Pending AI draft for selected section">
-                    {selectedSectionPendingActions.slice(0, 1).map((action) => (
-                      <div key={action.id}>
+                    {selectedSectionPendingActions.slice(0, 1).map((action) => {
+                      const draftCollapsed = collapsedDraftIds.has(action.id);
+                      return (
+                      <div key={action.id} className={draftCollapsed ? "draft-collapsed" : undefined}>
                         <div className="section-ai-preview-header">
                           <div>
                             <span className="mini-label">
@@ -4292,6 +4319,30 @@ function App() {
                             <WebhookSourceLine source={action.payload.webhookSource} />
                           </div>
                           <div>
+                            <button
+                              className="draft-collapse-toggle"
+                              type="button"
+                              aria-expanded={!draftCollapsed}
+                              title={draftCollapsed ? "Expand the draft" : "Collapse the draft to see the section content"}
+                              onClick={() =>
+                                setCollapsedDraftIds((current) => {
+                                  const next = new Set(current);
+                                  if (next.has(action.id)) {
+                                    next.delete(action.id);
+                                  } else {
+                                    next.add(action.id);
+                                  }
+                                  return next;
+                                })
+                              }
+                            >
+                              <ChevronDown
+                                size={15}
+                                aria-hidden="true"
+                                style={{ transform: draftCollapsed ? "rotate(-90deg)" : "none" }}
+                              />
+                              {draftCollapsed ? "Expand" : "Collapse"}
+                            </button>
                             {isWebhookCommentTriageAction(action) ? (
                               <button
                                 className="apply-proposal-button"
@@ -4347,6 +4398,22 @@ function App() {
                           </div>
                         )}
                         <WebhookCommentBlock action={action} />
+                        {draftCollapsed ? (
+                          <button
+                            className="draft-collapsed-hint"
+                            type="button"
+                            onClick={() =>
+                              setCollapsedDraftIds((current) => {
+                                const next = new Set(current);
+                                next.delete(action.id);
+                                return next;
+                              })
+                            }
+                          >
+                            Draft hidden so you can read the section below — Apply to write it, or expand to review.
+                          </button>
+                        ) : (
+                          <>
                         <pre>{formatProposedActionPreview(action)}</pre>
                         {action.payload.visualDrafts?.length ? (
                           <div className="visual-preview-list" aria-label="Visual proposal preview">
@@ -4398,8 +4465,11 @@ function App() {
                             </div>
                           </div>
                         )}
+                          </>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
