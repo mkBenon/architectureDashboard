@@ -40,6 +40,7 @@ import {
   Paperclip,
   PenLine,
   PlugZap,
+  Radar,
   RefreshCcw,
   Route,
   Send,
@@ -103,11 +104,30 @@ type BrsFrsCoverage = {
   uncovered: string[];
 };
 
+type MonitorFinding = {
+  detail?: string;
+  documentId?: string;
+  key: string;
+  projectId: string;
+  sectionId?: string;
+  severity: "info" | "warning" | "critical";
+  stageKey?: string;
+  suggestedPrompt?: string;
+  title: string;
+  type: string;
+};
+
 type WorkbenchLiveEvent = {
   at?: string;
-  data?: { action?: ProposedAction };
+  data?: { action?: ProposedAction; finding?: MonitorFinding };
   projectId?: string;
-  type?: "action.created" | "action.updated" | "webhook.received" | "audit.created" | string;
+  type?:
+    | "action.created"
+    | "action.updated"
+    | "webhook.received"
+    | "audit.created"
+    | "monitor.finding"
+    | string;
 };
 
 type ChatMessage = {
@@ -1649,6 +1669,9 @@ function App() {
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [monitorFindings, setMonitorFindings] = useState<MonitorFinding[]>([]);
+  const [monitorOpen, setMonitorOpen] = useState(false);
+  const [monitorScanning, setMonitorScanning] = useState(false);
   const [brsCompleteness, setBrsCompleteness] = useState<BrsCompleteness | undefined>();
   const [brsFrsCoverage, setBrsFrsCoverage] = useState<BrsFrsCoverage | undefined>();
   const [triagingActionIds, setTriagingActionIds] = useState<Set<string>>(new Set());
@@ -1865,6 +1888,64 @@ function App() {
     }
   };
 
+  const loadMonitorFindings = async (projectId: string) => {
+    try {
+      const response = await fetch(`/api/projects/${projectId}/monitor-findings`);
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setMonitorFindings((result.findings ?? []) as MonitorFinding[]);
+      }
+    } catch {
+      // Monitor findings are advisory; ignore transient failures.
+    }
+  };
+
+  const scanMonitorsNow = async () => {
+    setMonitorScanning(true);
+    try {
+      const response = await fetch(`/api/projects/${backendProjectId}/monitor/scan`, { method: "POST" });
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setMonitorFindings((result.findings ?? []) as MonitorFinding[]);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setMonitorScanning(false);
+    }
+  };
+
+  const dismissMonitorFinding = async (finding: MonitorFinding) => {
+    setMonitorFindings((current) => current.filter((item) => item.key !== finding.key));
+    try {
+      await fetch(`/api/monitor-findings/${encodeURIComponent(finding.key)}/dismiss`, { method: "POST" });
+    } catch {
+      // optimistic; a later scan reconciles
+    }
+  };
+
+  const openMonitorFinding = (finding: MonitorFinding, prefillPrompt = false) => {
+    setMonitorOpen(false);
+    const stageWithDocument = finding.documentId
+      ? (Object.keys(documentsByStageState) as StageKey[]).find((stage) =>
+          documentsByStageState[stage].some((document) => document.id === finding.documentId),
+        )
+      : undefined;
+    const stage = (finding.stageKey as StageKey | undefined) ?? stageWithDocument;
+    if (stage) {
+      setActiveStage(stage);
+    }
+    if (finding.documentId) {
+      setActiveDocumentId(finding.documentId);
+      if (finding.sectionId) {
+        setSelectedSectionId(finding.sectionId);
+      }
+    }
+    if (prefillPrompt && finding.suggestedPrompt) {
+      setDraftMessage(finding.suggestedPrompt);
+    }
+  };
+
   const resetProjectScopedState = () => {
     setChatSessionId("");
     setMessages([
@@ -1967,6 +2048,7 @@ function App() {
       if (event.key === "Escape") {
         setCommandPaletteOpen(false);
         setInboxOpen(false);
+        setMonitorOpen(false);
       }
     };
 
@@ -2073,10 +2155,16 @@ function App() {
     }
 
     void loadInbox();
+    void loadMonitorFindings(backendProjectId);
     let inboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleInboxRefresh = () => {
       clearTimeout(inboxRefreshTimer);
       inboxRefreshTimer = setTimeout(() => void loadInbox(), 250);
+    };
+    let monitorRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleMonitorRefresh = () => {
+      clearTimeout(monitorRefreshTimer);
+      monitorRefreshTimer = setTimeout(() => void loadMonitorFindings(backendProjectId), 250);
     };
 
     const source = new EventSource("/api/events");
@@ -2085,6 +2173,17 @@ function App() {
       try {
         event = JSON.parse(String(raw.data)) as WorkbenchLiveEvent;
       } catch {
+        return;
+      }
+
+      if (event.type === "monitor.finding") {
+        if (event.projectId === backendProjectId) {
+          scheduleMonitorRefresh();
+          const finding = event.data?.finding;
+          if (finding && finding.severity !== "info") {
+            setGovernanceMessage(`Monitor: ${finding.title}`);
+          }
+        }
         return;
       }
 
@@ -2117,6 +2216,7 @@ function App() {
     source.addEventListener("workbench", handleWorkbenchEvent);
     return () => {
       clearTimeout(inboxRefreshTimer);
+      clearTimeout(monitorRefreshTimer);
       source.removeEventListener("workbench", handleWorkbenchEvent);
       source.close();
     };
@@ -3832,6 +3932,66 @@ function App() {
           />
 
           <div className="utility-actions">
+            <div className="inbox-wrap">
+              <button
+                className={`utility-button ${monitorOpen ? "active" : ""}`}
+                type="button"
+                onClick={() => setMonitorOpen((current) => !current)}
+                title="Governance monitors for this project"
+                aria-label={`Open governance monitors (${monitorFindings.length} open)`}
+                aria-expanded={monitorOpen}
+              >
+                <Radar size={17} aria-hidden="true" />
+                Monitors
+                {monitorFindings.length > 0 && (
+                  <span
+                    className={`inbox-badge ${monitorFindings.some((finding) => finding.severity === "critical") ? "critical" : monitorFindings.some((finding) => finding.severity === "warning") ? "warning" : ""}`}
+                  >
+                    {monitorFindings.length}
+                  </span>
+                )}
+              </button>
+              {monitorOpen && (
+                <div className="inbox-panel monitor-panel" role="dialog" aria-label="Governance monitors">
+                  <div className="inbox-panel-heading">
+                    <strong>Governance monitors</strong>
+                    <button
+                      className="monitor-scan-button"
+                      type="button"
+                      onClick={() => void scanMonitorsNow()}
+                      disabled={monitorScanning}
+                    >
+                      {monitorScanning ? "Scanning…" : "Scan now"}
+                    </button>
+                  </div>
+                  {monitorFindings.length === 0 ? (
+                    <p className="inbox-empty">
+                      No open findings. Stale drafts, untriaged comments, coverage gaps, and traceability blockers will
+                      appear here.
+                    </p>
+                  ) : (
+                    monitorFindings.slice(0, 20).map((finding) => (
+                      <div key={finding.key} className={`monitor-item ${finding.severity}`}>
+                        <button className="monitor-item-main" type="button" onClick={() => openMonitorFinding(finding)}>
+                          <span className="monitor-item-title">{finding.title}</span>
+                          {finding.detail ? <span className="monitor-item-detail">{finding.detail}</span> : null}
+                        </button>
+                        <div className="monitor-item-actions">
+                          {finding.suggestedPrompt ? (
+                            <button type="button" onClick={() => openMonitorFinding(finding, true)}>
+                              Draft fix
+                            </button>
+                          ) : null}
+                          <button type="button" onClick={() => void dismissMonitorFinding(finding)}>
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
             <div className="inbox-wrap">
               <button
                 className={`utility-button ${inboxOpen ? "active" : ""}`}

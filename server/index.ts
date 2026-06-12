@@ -43,7 +43,9 @@ import {
   createStandardsDocument,
   deleteProject,
   deleteStandardsDocument,
+  dismissMonitorFinding,
   listAgentRuns,
+  listMonitorFindings,
   generateBddFromRequirements,
   generateQaFromRequirements,
   GLOBAL_STANDARDS_SCOPE_ID,
@@ -101,6 +103,7 @@ import {
   resolveRequestUser,
 } from "./auth.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "./business-alignment.js";
+import { runProjectMonitorScan, startMonitorScheduler } from "./monitor.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
@@ -647,6 +650,25 @@ app.get("/api/projects/:projectId/agent-runs", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
   return { agentRuns: listAgentRuns(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/monitor-findings", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { findings: listMonitorFindings(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/monitor/scan", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  getProject(db, projectId);
+  const created = runProjectMonitorScan(db, projectId);
+  return { created: created.length, findings: listMonitorFindings(db, projectId) };
+});
+
+app.post("/api/monitor-findings/:key/dismiss", async (request) => {
+  const { key } = request.params as { key: string };
+  return { finding: dismissMonitorFinding(db, key) };
 });
 
 app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
@@ -1725,6 +1747,7 @@ const host = process.env.API_HOST ?? "0.0.0.0";
 
 try {
   await app.listen({ host, port });
+  startMonitorScheduler(db);
 } catch (error) {
   app.log.error(error);
   process.exit(1);

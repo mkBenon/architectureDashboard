@@ -4,7 +4,8 @@ export type WorkbenchEventType =
   | "action.created"
   | "action.updated"
   | "webhook.received"
-  | "audit.created";
+  | "audit.created"
+  | "monitor.finding";
 
 export type WorkbenchEvent = {
   at: string;

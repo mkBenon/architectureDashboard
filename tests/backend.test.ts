@@ -31,7 +31,11 @@ import {
   createUploadRecord,
   deleteProject,
   deleteStandardsDocument,
+  dismissMonitorFinding,
   generateBddFromRequirements,
+  insertMonitorFinding,
+  listMonitorFindings,
+  listProjectFindingRows,
   getStandardsDocument,
   GLOBAL_STANDARDS_SCOPE_ID,
   getQaWorkbench,
@@ -100,6 +104,7 @@ import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
 import { isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "../server/business-alignment.js";
+import { computeProjectFindings, runProjectMonitorScan } from "../server/monitor.js";
 import type { ChatContext } from "../server/types.js";
 
 function tempDb() {
@@ -2407,6 +2412,97 @@ test("deleting a project cascades its agent runs and steps", () => {
     (db.prepare("select count(*) c from agent_steps where run_id = ?").get(run.id) as { c: number }).c,
     0,
     "steps cascade with the run",
+  );
+  closeDatabase(db);
+});
+
+test("monitors compute deterministic findings and reconcile across scans", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+
+  // Uncovered BR (BR-002 not in FRS) + missing QA coverage are real signals.
+  patchSection(db, "brs", "requirements", [
+    "BR-001: Consumers retrieve usage via a governed API.",
+    "BR-002: Customers receive a monthly usage statement export.",
+  ], "Business Owner");
+  patchSection(db, "frs", "functional-reqs", [
+    "FR-001: Expose GET /usage for retrieval (covers BR-001).",
+  ], "Functional Analyst");
+
+  const prev = process.env.MONITOR_STALE_ACTION_HOURS;
+  process.env.MONITOR_STALE_ACTION_HOURS = "0"; // make any pending draft instantly stale
+  try {
+    const session = createChatSession(db, {
+      documentId: "brs",
+      projectId,
+      sectionId: "exec-summary",
+      stageKey: "business",
+      title: "Stale session",
+    });
+    insertProposedAction(db, {
+      payload: { documentId: "brs", paragraph: "Draft awaiting review.", sectionId: "exec-summary" },
+      projectId,
+      rationale: "Stale draft test.",
+      sessionId: String(session.id),
+      title: "Stale draft",
+      type: "append_section_paragraph",
+    });
+
+    const findings = computeProjectFindings(db, projectId);
+    const types = new Set(findings.map((finding) => finding.type));
+    assert.ok(types.has("uncovered_br"), "uncovered BR is flagged");
+    assert.ok(types.has("stale_pending_action"), "stale pending draft is flagged");
+    const uncovered = findings.find((finding) => finding.type === "uncovered_br");
+    assert.match(uncovered?.detail ?? "", /BR-002/);
+    assert.equal(uncovered?.stageKey, "business");
+    assert.ok(uncovered?.suggestedPrompt, "coverage finding carries a suggested fix prompt");
+
+    // First scan creates findings (returns the new ones); a second identical scan creates none.
+    const created = runProjectMonitorScan(db, projectId);
+    assert.ok(created.length > 0, "first scan creates findings");
+    assert.equal(runProjectMonitorScan(db, projectId).length, 0, "re-scan does not duplicate");
+    const open = listMonitorFindings(db, projectId);
+    assert.ok(open.some((finding) => finding.type === "uncovered_br"));
+
+    // Dismissed findings stay hidden until resolved-and-recurring.
+    const target = open.find((finding) => finding.type === "uncovered_br")!;
+    dismissMonitorFinding(db, target.key);
+    assert.ok(!listMonitorFindings(db, projectId).some((finding) => finding.key === target.key));
+
+    // Resolve the coverage gap → the finding is removed on the next scan.
+    patchSection(db, "frs", "functional-reqs", [
+      "FR-001: Expose GET /usage for retrieval (covers BR-001).",
+      "FR-002: Provide a monthly statement export (covers BR-002).",
+    ], "Functional Analyst");
+    runProjectMonitorScan(db, projectId);
+    assert.ok(
+      !listProjectFindingRows(db, projectId).some((finding) => finding.type === "uncovered_br"),
+      "resolved coverage gap is cleared, even if previously dismissed",
+    );
+  } finally {
+    if (prev === undefined) {
+      delete process.env.MONITOR_STALE_ACTION_HOURS;
+    } else {
+      process.env.MONITOR_STALE_ACTION_HOURS = prev;
+    }
+  }
+
+  closeDatabase(db);
+});
+
+test("deleting a project cascades its monitor findings", () => {
+  const db = tempDb();
+  const project = createProject(db, "Monitored Project");
+  const projectId = String(project.id);
+  insertMonitorFinding(
+    db,
+    { key: `${projectId}:traceability_blocker:traceability`, projectId, severity: "info", title: "x", type: "traceability_blocker" },
+    new Date().toISOString(),
+  );
+  deleteProject(db, projectId);
+  assert.equal(
+    (db.prepare("select count(*) c from monitor_findings where project_id = ?").get(projectId) as { c: number }).c,
+    0,
   );
   closeDatabase(db);
 });

@@ -3225,6 +3225,112 @@ export function listAgentRuns(db: WorkbenchDb, projectId: string, limit = 20): A
   }));
 }
 
+export type MonitorFinding = {
+  detail?: string;
+  documentId?: string;
+  firstSeenAt?: string;
+  key: string;
+  lastSeenAt?: string;
+  projectId: string;
+  sectionId?: string;
+  severity: "info" | "warning" | "critical";
+  stageKey?: string;
+  status?: "open" | "dismissed";
+  suggestedPrompt?: string;
+  title: string;
+  type: string;
+};
+
+function mapMonitorFindingRow(row: Record<string, unknown>): MonitorFinding {
+  return {
+    detail: typeof row.detail === "string" ? row.detail : undefined,
+    documentId: typeof row.document_id === "string" ? row.document_id : undefined,
+    firstSeenAt: String(row.first_seen_at),
+    key: String(row.key),
+    lastSeenAt: String(row.last_seen_at),
+    projectId: String(row.project_id),
+    sectionId: typeof row.section_id === "string" ? row.section_id : undefined,
+    severity: row.severity === "critical" ? "critical" : row.severity === "info" ? "info" : "warning",
+    stageKey: typeof row.stage_key === "string" ? row.stage_key : undefined,
+    status: row.status === "dismissed" ? "dismissed" : "open",
+    suggestedPrompt: typeof row.suggested_prompt === "string" ? row.suggested_prompt : undefined,
+    title: String(row.title),
+    type: String(row.type),
+  };
+}
+
+export function listProjectFindingRows(db: WorkbenchDb, projectId: string): MonitorFinding[] {
+  return (db
+    .prepare("select * from monitor_findings where project_id = ?")
+    .all(projectId) as Array<Record<string, unknown>>).map(mapMonitorFindingRow);
+}
+
+export function listMonitorFindings(db: WorkbenchDb, projectId: string): MonitorFinding[] {
+  return (db
+    .prepare(
+      `select * from monitor_findings
+       where project_id = ? and status = 'open'
+       order by case severity when 'critical' then 0 when 'warning' then 1 else 2 end, first_seen_at`,
+    )
+    .all(projectId) as Array<Record<string, unknown>>).map(mapMonitorFindingRow);
+}
+
+export function insertMonitorFinding(db: WorkbenchDb, finding: MonitorFinding, now: string) {
+  db.prepare(
+    `insert into monitor_findings
+       (key, project_id, type, severity, title, detail, document_id, section_id, stage_key,
+        suggested_prompt, status, first_seen_at, last_seen_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+  ).run(
+    finding.key,
+    finding.projectId,
+    finding.type,
+    finding.severity,
+    finding.title,
+    finding.detail ?? null,
+    finding.documentId ?? null,
+    finding.sectionId ?? null,
+    finding.stageKey ?? null,
+    finding.suggestedPrompt ?? null,
+    now,
+    now,
+  );
+}
+
+export function touchMonitorFinding(db: WorkbenchDb, finding: MonitorFinding, now: string) {
+  db.prepare(
+    `update monitor_findings
+     set severity = ?, title = ?, detail = ?, document_id = ?, section_id = ?, stage_key = ?,
+         suggested_prompt = ?, last_seen_at = ?
+     where key = ?`,
+  ).run(
+    finding.severity,
+    finding.title,
+    finding.detail ?? null,
+    finding.documentId ?? null,
+    finding.sectionId ?? null,
+    finding.stageKey ?? null,
+    finding.suggestedPrompt ?? null,
+    now,
+    finding.key,
+  );
+}
+
+export function deleteMonitorFinding(db: WorkbenchDb, key: string) {
+  db.prepare("delete from monitor_findings where key = ?").run(key);
+}
+
+export function dismissMonitorFinding(db: WorkbenchDb, key: string): MonitorFinding {
+  const row = db.prepare("select * from monitor_findings where key = ?").get(key) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    throw new HttpError(404, "Monitor finding was not found.");
+  }
+  db.prepare("update monitor_findings set status = 'dismissed' where key = ?").run(key);
+  return { ...mapMonitorFindingRow(row), status: "dismissed" };
+}
+
 export function insertWebhookEvent(
   db: WorkbenchDb,
   input: {
@@ -4013,6 +4119,22 @@ function migrate(db: WorkbenchDb) {
       detail text,
       status text not null,
       created_at text not null
+    );
+
+    create table if not exists monitor_findings (
+      key text primary key,
+      project_id text not null references projects(id) on delete cascade,
+      type text not null,
+      severity text not null,
+      title text not null,
+      detail text,
+      document_id text,
+      section_id text,
+      stage_key text,
+      suggested_prompt text,
+      status text not null,
+      first_seen_at text not null,
+      last_seen_at text not null
     );
   `);
   ensureColumn(db, "projects", "ado_project_name", "text");
