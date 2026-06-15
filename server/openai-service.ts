@@ -24,6 +24,7 @@ import {
   validateDocumentReadyText,
 } from "./document-readiness.js";
 import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, SectionStatus, SectionVisualDraft } from "./types.js";
+import { extractBmadSourceFromPrompt, stripBmadPromptMetadata } from "../src/bmadCatalog.js";
 
 export type AssistantSource = "model" | "fallback";
 
@@ -136,8 +137,9 @@ async function streamAssistantGeneration(
   source: AssistantSource;
   text: string;
 }> {
-  const fallback = buildDeterministicAssistantResult(prompt, context, db);
-  const sourceMetadata = buildSourceMetadata(db, context);
+  const hasBmadSource = Boolean(extractBmadSourceFromPrompt(prompt));
+  const fallback = withBmadSource(buildDeterministicAssistantResult(prompt, context, db), prompt, context);
+  const sourceMetadata = buildSourceMetadata(db, context, { includeBmad: hasBmadSource });
 
   if (!process.env.OPENAI_API_KEY) {
     await streamText(fallback.text, onDelta);
@@ -189,8 +191,9 @@ export async function generateAssistantText(
   action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   text: string;
 }> {
-  const fallback = buildDeterministicAssistantResult(prompt, context, db);
-  const sourceMetadata = buildSourceMetadata(db, context);
+  const hasBmadSource = Boolean(extractBmadSourceFromPrompt(prompt));
+  const fallback = withBmadSource(buildDeterministicAssistantResult(prompt, context, db), prompt, context);
+  const sourceMetadata = buildSourceMetadata(db, context, { includeBmad: hasBmadSource });
 
   if (!process.env.OPENAI_API_KEY) {
     return fallback;
@@ -350,6 +353,9 @@ function finalizeModelResult(
     bddDrafts,
     visualDrafts,
   };
+  if (payload.bmadSource) {
+    payload.citations = uniqueStrings([...(payload.citations ?? []), "BMad Method"]);
+  }
   const actionType = hasBddDrafts ? "upsert_bdd_test_cases" : fallback.action.type;
   if (actionType === "replace_section_body") {
     payload.body = documentDraft;
@@ -364,6 +370,7 @@ function finalizeModelResult(
   payload.policy = evaluateAgentActionPolicy({
     actionType,
     autonomyLevel: getAutonomyLevel(),
+    bmadSource: Boolean(payload.bmadSource),
     confidence: payload.confidence,
     sectionStatus: typeof context.summary?.sectionStatus === "string"
       ? (context.summary.sectionStatus as SectionStatus)
@@ -377,14 +384,58 @@ function finalizeModelResult(
       type: actionType,
       payload,
       rationale:
-        hasBddDrafts
+        `${hasBddDrafts
           ? "Review the Given / When / Then scenarios below. They are not added to QA until you click Apply."
           : fallback.action.type === "add_section_visuals"
           ? "Review the proposed visual block below. It is not added to the section until you click Apply."
-          : "Review the generated section text below. It is not written into the document until you click Apply.",
+          : "Review the generated section text below. It is not written into the document until you click Apply."}${
+          payload.bmadSource ? " BMAD guidance remains a governed proposal until a human applies it." : ""
+        }`,
     },
     text: assistantMessage,
   };
+}
+
+function withBmadSource(
+  result: ReturnType<typeof buildDeterministicAssistantResult>,
+  prompt: string,
+  context: ChatContext,
+): ReturnType<typeof buildDeterministicAssistantResult> {
+  const bmadSource = extractBmadSourceFromPrompt(prompt);
+  if (!bmadSource) {
+    return result;
+  }
+  const payload: ProposedActionPayload = {
+    ...result.action.payload,
+    bmadSource,
+    citations: uniqueStrings([...(result.action.payload.citations ?? []), "BMad Method"]),
+    documentId: bmadSource.targetDocumentId,
+    sectionId: bmadSource.targetSectionId,
+    targetDocumentId: bmadSource.targetDocumentId,
+    targetSectionId: bmadSource.targetSectionId,
+  };
+  payload.policy = evaluateAgentActionPolicy({
+    actionType: result.action.type,
+    autonomyLevel: getAutonomyLevel(),
+    bmadSource: true,
+    confidence: payload.confidence,
+    sectionStatus: typeof context.summary?.sectionStatus === "string"
+      ? (context.summary.sectionStatus as SectionStatus)
+      : undefined,
+    sectionTitle: typeof context.summary?.sectionTitle === "string" ? context.summary.sectionTitle : undefined,
+  });
+  return {
+    ...result,
+    action: {
+      ...result.action,
+      payload,
+      rationale: `${result.action.rationale} BMAD guidance remains a governed proposal until a human applies it.`,
+    },
+  };
+}
+
+function uniqueStrings(values: string[]) {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }
 
 export function retargetChatContextForPrompt(db: WorkbenchDb, prompt: string, context: ChatContext): ChatContext {
@@ -415,7 +466,7 @@ export function buildDeterministicAssistantResult(
   const stage = context.activeStage ?? "business";
   const documentTitle = String(context.summary?.documentTitle ?? "the selected document");
   const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
-  const cleanedPrompt = prompt.trim() || "Use the available project material";
+  const cleanedPrompt = stripBmadPromptMetadata(prompt).trim() || "Use the available project material";
   const sourceMetadata = db ? buildSourceMetadata(db, context) : emptySourceMetadata(context);
   const visualDrafts = buildVisualDrafts(cleanedPrompt, context);
 
@@ -524,12 +575,14 @@ export function buildDeterministicAssistantResult(
   };
 }
 
-function buildSourceMetadata(db: WorkbenchDb, context: ChatContext) {
+function buildSourceMetadata(db: WorkbenchDb, context: ChatContext, options: { includeBmad?: boolean } = {}) {
   const sourceReferences = listReferenceMaterials(db, context.projectId ?? "", {
     documentType: typeof context.summary?.documentType === "string" ? context.summary.documentType : undefined,
     sectionTitle: typeof context.summary?.sectionTitle === "string" ? context.summary.sectionTitle : undefined,
     stage: context.activeStage,
-  }).slice(0, 4);
+  })
+    .filter((reference) => options.includeBmad || reference.source !== "BMad Method")
+    .slice(0, 4);
   return {
     citations: sourceReferences.map((reference) => reference.title),
     sourceReferences,
@@ -878,6 +931,7 @@ export function buildSystemPrompt(context: ChatContext) {
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
     "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, list_standards_documents, check_brs_completeness, check_brs_frs_coverage, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
     "Organization architecture standards (templates, patterns, uploaded standards decks) are available via list_standards_documents and through file search. When a standard applies to what you are drafting, follow it and cite its title in citations.",
+    "When the user message contains BMAD-GOVERNED-SOURCE, use BMAD only as governed method guidance. Draft proposals may cite BMad Method when used, but must never approve, publish, close QA sign-off, or claim an action was applied.",
     "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
     "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",
     "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",

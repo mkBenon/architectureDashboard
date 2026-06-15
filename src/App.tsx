@@ -2,7 +2,6 @@ import {
   type CSSProperties,
   type ChangeEvent,
   type ClipboardEvent,
-  type FormEvent,
   useEffect,
   useMemo,
   useRef,
@@ -30,7 +29,6 @@ import {
   Image as ImageIcon,
   Inbox,
   Layers3,
-  LogOut,
   ShieldAlert,
   Library,
   Link2,
@@ -52,6 +50,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import ApiContractWorkbench from "./ApiContractWorkbench";
+import {
+  buildBmadPrompt,
+  extractBmadSourceFromPrompt,
+  listBmadContributions,
+  type BmadContribution,
+  type BmadSourceMetadata,
+} from "./bmadCatalog";
 import QaWorkbench from "./QaWorkbench";
 
 type StageKey = "standards" | "business" | "hla" | "quality";
@@ -72,20 +77,6 @@ type AgentStepView = {
   ordinal: number;
   status: "ok" | "error";
 };
-
-type AuthUser = {
-  displayName: string;
-  email: string;
-  id: string;
-  role: string;
-};
-
-type AuthState =
-  | { status: "checking" }
-  | { status: "setup" }
-  | { status: "signed-out" }
-  | { status: "signed-in"; user: AuthUser }
-  | { status: "disabled" };
 
 const GLOBAL_STANDARDS_PROJECT_ID = "global-standards";
 
@@ -237,6 +228,7 @@ type ProposedAction = {
       workItemUrl?: string;
     };
     visualDrafts?: SectionVisualDraft[];
+    bmadSource?: BmadSourceMetadata;
   };
   projectId?: string;
   rationale: string;
@@ -1664,7 +1656,6 @@ function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [collapsedDraftIds, setCollapsedDraftIds] = useState<Set<string>>(new Set());
-  const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
@@ -1749,6 +1740,7 @@ function App() {
     () => stages.find((stage) => stage.key === activeStage) ?? stages[0],
     [activeStage],
   );
+  const activeBmadContributions = useMemo(() => listBmadContributions(activeStage), [activeStage]);
   const stageDocuments = documentsByStageState[activeStage];
   const activeStageDocumentIds = useMemo(
     () => new Set(stageDocuments.map((document) => document.id)),
@@ -1843,36 +1835,6 @@ function App() {
       }
     } catch {
       setProjectMessage("Could not refresh local project list.");
-    }
-  };
-
-  const checkAuth = async () => {
-    try {
-      const meResponse = await fetch("/api/auth/me");
-      const me = await readJsonResponse(meResponse);
-      if (meResponse.ok && me.user) {
-        setAuthState({ status: "signed-in", user: me.user as AuthUser });
-        return;
-      }
-      // 401 can mean "sign in required" or "auth disabled server-side";
-      // probe a protected endpoint to tell them apart.
-      const probe = await fetch("/api/projects");
-      if (probe.ok) {
-        setAuthState({ status: "disabled" });
-        return;
-      }
-      setAuthState(me.setupRequired ? { status: "setup" } : { status: "signed-out" });
-    } catch {
-      setAuthState({ status: "signed-out" });
-    }
-  };
-
-  const signOut = async () => {
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-    } finally {
-      setAuthState({ status: "signed-out" });
-      setBackendReady(false);
     }
   };
 
@@ -2036,10 +1998,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void checkAuth();
-  }, []);
-
-  useEffect(() => {
     const handleCommandShortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -2056,13 +2014,7 @@ function App() {
     return () => window.removeEventListener("keydown", handleCommandShortcut);
   }, []);
 
-  const authReady = authState.status === "signed-in" || authState.status === "disabled";
-
   useEffect(() => {
-    if (!authReady) {
-      return;
-    }
-
     let cancelled = false;
 
     const loadWorkbench = async () => {
@@ -2147,7 +2099,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, authReady]);
+  }, [activeProjectId]);
 
   useEffect(() => {
     if (!backendReady) {
@@ -2655,10 +2607,47 @@ function App() {
     setUploadedDocuments([]);
   };
 
-  const sendPromptToBackend = async (prompt: string, attachments: UploadedDocument[] = []) => {
+  const runBmadContribution = (contribution: BmadContribution) => {
+    const targetDocument =
+      (documentsByStageState[contribution.stageKey] ?? []).find(
+        (document) =>
+          document.id === contribution.targetDocumentId ||
+          logicalArtifactId(document.id) === contribution.targetDocumentId,
+      ) ?? currentDocument;
+    const targetSection =
+      targetDocument.sections.find((section) => section.id === contribution.targetSectionId) ??
+      targetDocument.sections[0];
+    const runtimeContribution: BmadContribution = {
+      ...contribution,
+      targetDocumentId: targetDocument.id,
+      targetSectionId: targetSection.id,
+      targetSectionTitle: targetSection.title,
+    };
+
+    setActiveStage(contribution.stageKey);
+    setActiveDocumentId(targetDocument.id);
+    setSelectedSectionId(targetSection.id);
+    setGovernanceMessage(`BMAD ${contribution.workflowName} is drafting a governed proposal.`);
+    void sendPromptToBackend(buildBmadPrompt(runtimeContribution), [], {
+      documentId: targetDocument.id,
+      sectionId: targetSection.id,
+      stageKey: contribution.stageKey,
+    });
+  };
+
+  const sendPromptToBackend = async (
+    prompt: string,
+    attachments: UploadedDocument[] = [],
+    target?: { documentId: string; sectionId: string; stageKey: StageKey },
+  ) => {
     const userMessageId = `user-${Date.now()}`;
     const assistantMessageId = `assistant-${Date.now()}`;
     const promptText = prompt || "Use the attached documents as source material for this stage.";
+    const promptStage = target?.stageKey ?? activeStage;
+    const promptDocumentId = target?.documentId ?? currentDocument.id;
+    const promptSectionId = target?.sectionId ?? selectedSection.id;
+    const promptStageDocumentIds = new Set((documentsByStageState[promptStage] ?? []).map((document) => document.id));
+    const pendingProposal = target ? undefined : selectedSectionPendingActions[0];
 
     setMessages((current) => [
       ...current,
@@ -2666,7 +2655,7 @@ function App() {
         attachments: attachments.map((document) => document.name),
         id: userMessageId,
         role: "user",
-        text: promptText,
+        text: formatPromptForDisplay(promptText),
       },
       {
         id: assistantMessageId,
@@ -2681,7 +2670,7 @@ function App() {
           message.id === assistantMessageId
             ? {
                 ...message,
-                text: assistantResponse(activeStage, promptText, attachments),
+                text: assistantResponse(promptStage, promptText, attachments),
               }
             : message,
         ),
@@ -2697,23 +2686,23 @@ function App() {
       const response = await fetch(`/api/chat/sessions/${chatSessionId}/stream`, {
         body: JSON.stringify({
           context: {
-            activeStage,
+            activeStage: promptStage,
             adoProjectReference,
             attachedUploadIds: attachments.map((document) => document.uploadId ?? document.id),
-            currentDocumentId: currentDocument.id,
+            currentDocumentId: promptDocumentId,
             currentRole,
-            pendingProposal: selectedSectionPendingActions[0]
+            pendingProposal: pendingProposal
               ? {
-                  previewMode: selectedSectionPendingActions[0].payload.previewMode,
-	                  text: formatProposedActionPreview(selectedSectionPendingActions[0]),
-	                  title: selectedSectionPendingActions[0].title,
-	                  type: selectedSectionPendingActions[0].type,
-	                  bddDrafts: selectedSectionPendingActions[0].payload.bddDrafts ?? [],
-	                  visualDrafts: selectedSectionPendingActions[0].payload.visualDrafts ?? [],
-	                }
+                  previewMode: pendingProposal.payload.previewMode,
+                  text: formatProposedActionPreview(pendingProposal),
+                  title: pendingProposal.title,
+                  type: pendingProposal.type,
+                  bddDrafts: pendingProposal.payload.bddDrafts ?? [],
+                  visualDrafts: pendingProposal.payload.visualDrafts ?? [],
+                }
               : undefined,
             projectId: backendProjectId,
-            selectedSectionId: selectedSection.id,
+            selectedSectionId: promptSectionId,
           },
           prompt: promptText,
         }),
@@ -2732,15 +2721,16 @@ function App() {
             ...action,
             payload: {
               ...action.payload,
-              documentId: action.payload.documentId ?? action.payload.targetDocumentId ?? currentDocument.id,
-              sectionId: action.payload.sectionId ?? action.payload.targetSectionId ?? selectedSection.id,
+              documentId: action.payload.documentId ?? action.payload.targetDocumentId ?? promptDocumentId,
+              sectionId: action.payload.sectionId ?? action.payload.targetSectionId ?? promptSectionId,
             },
           };
           if (
             targetedAction.payload.documentId &&
             targetedAction.payload.sectionId &&
-            activeStageDocumentIds.has(targetedAction.payload.documentId)
+            promptStageDocumentIds.has(targetedAction.payload.documentId)
           ) {
+            setActiveStage(promptStage);
             setActiveDocumentId(targetedAction.payload.documentId);
             setSelectedSectionId(targetedAction.payload.sectionId);
           }
@@ -3854,24 +3844,6 @@ function App() {
   const DocumentIcon = currentDocument.icon;
   const ThemeIcon = theme === "dark" ? Sun : Moon;
 
-  if (authState.status === "checking") {
-    return (
-      <main className="app-shell" data-theme={theme}>
-        <div className="auth-overlay">
-          <p className="auth-checking">Checking workbench session…</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (authState.status === "setup" || authState.status === "signed-out") {
-    return (
-      <main className="app-shell" data-theme={theme}>
-        <AuthOverlay mode={authState.status} onAuthenticated={() => void checkAuth()} />
-      </main>
-    );
-  }
-
   return (
     <main className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={theme}>
       <header className="topbar">
@@ -4066,18 +4038,6 @@ function App() {
               <ThemeIcon size={18} aria-hidden="true" />
               {theme === "dark" ? "Light" : "Dark"}
             </button>
-            {authState.status === "signed-in" && (
-              <button
-                className="utility-button"
-                type="button"
-                onClick={() => void signOut()}
-                title={`Signed in as ${authState.user.email}. Click to sign out.`}
-                aria-label={`Sign out ${authState.user.displayName}`}
-              >
-                <LogOut size={16} aria-hidden="true" />
-                {authState.user.displayName.split(" ")[0]}
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -4261,6 +4221,45 @@ function App() {
                 <button key={action} type="button" onClick={() => addPrompt(action)}>
                   {action}
                 </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bmad-panel" aria-label="BMAD governed stage skills">
+            <div className="section-title">
+              <ShieldCheck size={16} aria-hidden="true" />
+              BMAD Skills
+            </div>
+            <div className="bmad-card-list">
+              {activeBmadContributions.map((contribution) => (
+                <article className="bmad-card" key={contribution.id}>
+                  <div className="bmad-card-heading">
+                    <div>
+                      <span>{contribution.phase}</span>
+                      <strong>{contribution.title}</strong>
+                    </div>
+                    <button
+                      className="bmad-run-button"
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => runBmadContribution(contribution)}
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      Run
+                    </button>
+                  </div>
+                  <p>{contribution.description}</p>
+                  <div className="bmad-meta-grid">
+                    <span>Workflow</span>
+                    <strong>{contribution.workflowName}</strong>
+                    <span>Agent</span>
+                    <strong>{contribution.agent}</strong>
+                    <span>Artifact</span>
+                    <strong>{contribution.artifact}</strong>
+                    <span>Target</span>
+                    <strong>{contribution.targetSectionTitle}</strong>
+                  </div>
+                </article>
               ))}
             </div>
           </div>
@@ -4506,6 +4505,7 @@ function App() {
                               )}
                             </strong>
                             <WebhookSourceLine source={action.payload.webhookSource} />
+                            <BmadSourceLine source={action.payload.bmadSource} />
                           </div>
                           <div>
                             <button
@@ -4985,6 +4985,7 @@ function App() {
                             ) : (
                               <p>{action.rationale}</p>
                             )}
+                            <BmadSourceLine source={action.payload.bmadSource} />
                             <pre>{formatProposedActionPreview(action)}</pre>
                             <div className="action-history-controls">
                               {getActionDocumentId(action) && (
@@ -5139,6 +5140,7 @@ function App() {
                     </span>
                   )}
                   <WebhookSourceLine source={action.payload.webhookSource} />
+                  <BmadSourceLine source={action.payload.bmadSource} />
                   <WebhookCommentBlock action={action} />
                   <PolicyHold action={action} />
                   {action.payload.documentReady === false && (
@@ -5954,6 +5956,19 @@ function WebhookSourceLine({ source }: { source?: ProposedAction["payload"]["web
   );
 }
 
+function BmadSourceLine({ source }: { source?: ProposedAction["payload"]["bmadSource"] }) {
+  if (!source) {
+    return null;
+  }
+
+  return (
+    <span className="bmad-source-line">
+      <Sparkles size={12} aria-hidden="true" />
+      BMAD {source.phase} · {source.agent} · {source.workflowId}
+    </span>
+  );
+}
+
 function WebhookCommentBlock({ action }: { action: ProposedAction }) {
   const comment = action.payload.comment ?? action.payload.webhookSource?.comment;
   if (!comment) {
@@ -5964,98 +5979,6 @@ function WebhookCommentBlock({ action }: { action: ProposedAction }) {
     <div className="webhook-comment-card">
       <span className="mini-label">Source comment</span>
       <p>{comment}</p>
-    </div>
-  );
-}
-
-function AuthOverlay({
-  mode,
-  onAuthenticated,
-}: {
-  mode: "setup" | "signed-out";
-  onAuthenticated: () => void;
-}) {
-  const [displayName, setDisplayName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const isSetup = mode === "setup";
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch(isSetup ? "/api/auth/bootstrap" : "/api/auth/login", {
-        body: JSON.stringify(isSetup ? { displayName, email, password } : { email, password }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Sign in failed.");
-      }
-      onAuthenticated();
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Sign in failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="auth-overlay">
-      <form className="auth-card" onSubmit={(event) => void submit(event)}>
-        <div className="auth-brand">
-          <span className="brand-mark"><span>MTN</span></span>
-          <div>
-            <p className="eyebrow">Architecture Workbench</p>
-            <h1>{isSetup ? "Create the first admin account" : "Sign in"}</h1>
-          </div>
-        </div>
-        <p className="auth-hint">
-          {isSetup
-            ? "No users exist yet. This account becomes the workbench admin, and every governed action will be recorded against a real identity."
-            : "Governed actions are recorded against your identity. Sign in to continue."}
-        </p>
-        {isSetup && (
-          <label>
-            Display name
-            <input
-              autoComplete="name"
-              onChange={(event) => setDisplayName(event.target.value)}
-              required
-              value={displayName}
-            />
-          </label>
-        )}
-        <label>
-          Email
-          <input
-            autoComplete="email"
-            onChange={(event) => setEmail(event.target.value)}
-            required
-            type="email"
-            value={email}
-          />
-        </label>
-        <label>
-          Password
-          <input
-            autoComplete={isSetup ? "new-password" : "current-password"}
-            minLength={8}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-            type="password"
-            value={password}
-          />
-        </label>
-        {error && <p className="auth-error">{error}</p>}
-        <button className="auth-submit" disabled={busy} type="submit">
-          {busy ? "Working…" : isSetup ? "Create admin and sign in" : "Sign in"}
-        </button>
-      </form>
     </div>
   );
 }
@@ -6783,6 +6706,14 @@ function formatActionTimestamp(action: ProposedAction) {
     return `Created ${formatTimestamp(action.createdAt)}`;
   }
   return "";
+}
+
+function formatPromptForDisplay(prompt: string) {
+  const bmadSource = extractBmadSourceFromPrompt(prompt);
+  if (!bmadSource) {
+    return prompt;
+  }
+  return `Run BMAD ${bmadSource.workflowId} with ${bmadSource.agent} for ${bmadSource.targetSectionId}.`;
 }
 
 function getActionDocumentId(action: ProposedAction) {

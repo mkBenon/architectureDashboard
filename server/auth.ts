@@ -23,7 +23,7 @@ declare module "fastify" {
 }
 
 export function isAuthRequired() {
-  return process.env.AUTH_REQUIRED !== "false";
+  return process.env.AUTH_REQUIRED === "true";
 }
 
 // Routes that must work without a session: health, the auth flow itself,
@@ -82,18 +82,25 @@ function setSessionCookie(reply: FastifyReply, token: string) {
 
 export function registerAuthRoutes(app: FastifyInstance, db: WorkbenchDb) {
   app.get("/api/auth/me", async (request, reply) => {
+    if (!isAuthRequired()) {
+      return { authenticated: false, authRequired: false, setupRequired: false };
+    }
     const user = resolveRequestUser(db, request);
     if (!user) {
       reply.status(401);
-      return { authenticated: false, setupRequired: countUsers(db) === 0 };
+      return { authenticated: false, authRequired: true, setupRequired: countUsers(db) === 0 };
     }
-    return { authenticated: true, user };
+    return { authenticated: true, authRequired: true, user };
   });
 
   app.post("/api/auth/bootstrap", async (request, reply) => {
+    if (!isAuthRequired()) {
+      reply.status(404);
+      return { error: "Local authentication is disabled." };
+    }
     if (countUsers(db) > 0) {
       reply.status(409);
-      return { error: "Workbench users already exist. Sign in instead." };
+      return { error: "Workbench users already exist." };
     }
     const body = (request.body ?? {}) as { displayName?: string; email?: string; password?: string };
     const user = createUser(db, {
@@ -116,6 +123,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: WorkbenchDb) {
   });
 
   app.post("/api/auth/login", async (request, reply) => {
+    if (!isAuthRequired()) {
+      reply.status(404);
+      return { error: "Local authentication is disabled." };
+    }
     const body = (request.body ?? {}) as { email?: string; password?: string };
     const user = verifyUserCredentials(db, body.email ?? "", body.password ?? "");
     if (!user) {
@@ -136,6 +147,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: WorkbenchDb) {
   });
 
   app.post("/api/auth/logout", async (request, reply) => {
+    if (!isAuthRequired()) {
+      reply.clearCookie(SESSION_COOKIE, { path: "/" });
+      return { ok: true, authRequired: false };
+    }
     const token = request.cookies?.[SESSION_COOKIE];
     if (token) {
       deleteAuthSession(db, token);

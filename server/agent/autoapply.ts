@@ -45,6 +45,7 @@ export function maybeAutoApplyAgentAction(
     const decision = evaluateAgentActionPolicy({
       actionType: action.type,
       autonomyLevel: "act",
+      bmadSource: Boolean(action.payload.bmadSource),
       confidence: action.payload.confidence,
       sectionStatus: current.status,
       sectionTitle: current.title,

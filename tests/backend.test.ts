@@ -94,6 +94,7 @@ import { validateDocumentReadyText } from "../server/document-readiness.js";
 import {
   buildSystemPrompt,
   buildDeterministicAssistantResult,
+  generateAssistantText,
   normalizeProposedSectionText,
   retargetChatContextForPrompt,
 } from "../server/openai-service.js";
@@ -102,11 +103,17 @@ import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../se
 import { assistantAnswerResponseFormat, isAdviceOnlyAnswer, parseAssistantAnswer } from "../server/agent/schema.js";
 import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
-import { isPublicRoute } from "../server/auth.js";
+import { isAuthRequired, isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "../server/business-alignment.js";
 import { computeProjectFindings, runProjectMonitorScan } from "../server/monitor.js";
 import type { ChatContext } from "../server/types.js";
+import {
+  BMAD_CONTRIBUTIONS,
+  buildBmadPrompt,
+  extractBmadSourceFromPrompt,
+  listBmadContributions,
+} from "../src/bmadCatalog.js";
 
 function tempDb() {
   return createDatabase(`file:${path.join(os.tmpdir(), `workbench-${crypto.randomUUID()}.sqlite`)}`);
@@ -837,6 +844,29 @@ test("derived backlog plans are proposed and skip existing ADO work item referen
   closeDatabase(db);
 });
 
+test("BMAD-guided backlog plan approval does not push ADO work items", () => {
+  const db = tempDb();
+  const { action } = createDerivedWorkItemPlanProposal(db, "default-project");
+  const contribution = BMAD_CONTRIBUTIONS.find((item) => item.id === "bmad-hla-epic-story-slicing")!;
+  const bmadSource = extractBmadSourceFromPrompt(buildBmadPrompt(contribution));
+  assert.ok(bmadSource);
+  db.prepare("update proposed_actions set payload_json = ? where id = ?").run(
+    JSON.stringify({ ...action.payload, bmadSource }),
+    action.id,
+  );
+
+  const beforeRefs = listAdoRemoteRefs(db, "default-project").filter((ref) => ref.kind === "work_item").length;
+  const applied = applyProposedAction(db, action.id, "Architect");
+  const afterRefs = listAdoRemoteRefs(db, "default-project").filter((ref) => ref.kind === "work_item").length;
+
+  assert.equal(applied.action.status, "applied");
+  assert.equal(applied.action.payload.derivedWorkItemPlan?.publishStatus, "approved");
+  assert.deepEqual(applied.action.payload.bmadSource, bmadSource);
+  assert.equal(afterRefs, beforeRefs);
+
+  closeDatabase(db);
+});
+
 test("local projects can be created, listed, renamed, and loaded independently", () => {
   const db = tempDb();
   const created = createProject(db, "Network Rollout Workbench");
@@ -1536,6 +1566,124 @@ test("reference materials filter by stage, document, and selected section", () =
   closeDatabase(db);
 });
 
+test("BMAD contribution catalog covers every stage and targets valid governed sections", () => {
+  const db = tempDb();
+  const workbench = getWorkbench(db, "default-project");
+  const stages = ["standards", "business", "hla", "quality"] as const;
+
+  for (const stage of stages) {
+    assert.ok(listBmadContributions(stage).length > 0, `${stage} has BMAD contributions`);
+  }
+
+  for (const contribution of BMAD_CONTRIBUTIONS) {
+    assert.ok(contribution.workflowId, "workflow id is required");
+    assert.ok(contribution.agent, "agent role is required");
+    assert.ok(contribution.artifact, "artifact is required");
+    const document = workbench.documents.find(
+      (item) =>
+        item.stageKey === contribution.stageKey &&
+        (item.id === contribution.targetDocumentId ||
+          logicalArtifactId(item.id) === contribution.targetDocumentId),
+    );
+    assert.ok(document, `${contribution.id} targets an existing document`);
+    assert.ok(
+      document?.sections.some((section) => section.id === contribution.targetSectionId),
+      `${contribution.id} targets an existing section`,
+    );
+    if (contribution.stageKey === "quality") {
+      assert.notEqual(contribution.targetDocumentId, "hla-pack");
+      assert.notEqual(contribution.targetSectionId, "hla-approval");
+    }
+  }
+
+  const references = listReferenceMaterials(db, "default-project").filter(
+    (reference) => reference.source === "BMad Method",
+  );
+  assert.ok(references.some((reference) => reference.id.endsWith("bmad-method")));
+  assert.ok(references.some((reference) => reference.id.endsWith("bmad-test-architect")));
+
+  closeDatabase(db);
+});
+
+test("BMAD-guided assistant proposals preserve lineage and remain pending", async () => {
+  const db = tempDb();
+  const contribution = BMAD_CONTRIBUTIONS.find((item) => item.id === "bmad-hla-architecture-decisions")!;
+  const prompt = buildBmadPrompt(contribution);
+  const source = extractBmadSourceFromPrompt(prompt);
+  const context = buildChatContext(db, {
+    activeStage: "hla",
+    currentDocumentId: "hla-pack",
+    projectId: "default-project",
+    selectedSectionId: "adrs",
+  });
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const previousAutonomy = process.env.AGENT_AUTONOMY_LEVEL;
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    process.env.AGENT_AUTONOMY_LEVEL = "act";
+    const result = await generateAssistantText(db, prompt, context);
+    const session = createChatSession(db, {
+      documentId: "hla-pack",
+      projectId: "default-project",
+      sectionId: "adrs",
+      stageKey: "hla",
+      title: "BMAD ADR session",
+    });
+    const action = insertProposedAction(db, {
+      payload: result.action.payload,
+      projectId: "default-project",
+      rationale: result.action.rationale,
+      sessionId: String(session.id),
+      title: result.action.title,
+      type: result.action.type,
+    });
+
+    assert.deepEqual(result.action.payload.bmadSource, source);
+    assert.equal(result.action.payload.policy?.disposition, "propose");
+    assert.ok(result.action.payload.citations?.includes("BMad Method"));
+    assert.doesNotMatch(
+      [result.action.payload.assistantMessage, ...(result.action.payload.documentDraft ?? [])].join("\n"),
+      /BMAD-GOVERNED-SOURCE|Run BMAD workflow|Governance constraints/,
+    );
+    assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === action.id), true);
+    assert.equal(maybeAutoApplyAgentAction(db, action, "Architect"), undefined);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    if (previousAutonomy === undefined) {
+      delete process.env.AGENT_AUTONOMY_LEVEL;
+    } else {
+      process.env.AGENT_AUTONOMY_LEVEL = previousAutonomy;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("BMAD references are not cited by ordinary assistant prompts", () => {
+  const db = tempDb();
+  const context = buildChatContext(db, {
+    activeStage: "hla",
+    currentDocumentId: "hla-pack",
+    projectId: "default-project",
+    selectedSectionId: "context",
+  });
+
+  const result = buildDeterministicAssistantResult(
+    "Draft the Architecture Context architecture content",
+    context,
+    db,
+  );
+
+  assert.equal(result.action.payload.citations?.some((citation) => /bmad/i.test(citation)), false);
+  assert.equal(result.action.payload.sourceReferences?.some((reference) => reference.source === "BMad Method"), false);
+
+  closeDatabase(db);
+});
+
 test("custom references can be created and linked to a section", () => {
   const db = tempDb();
   const reference = createReferenceMaterial(db, "default-project", {
@@ -1953,7 +2101,21 @@ test("users, sessions, and immutable audit actor identity", async () => {
   closeDatabase(db);
 });
 
-test("auth route guards: public routes stay open, everything else requires a session", () => {
+test("auth route guards stay available for later SSO while local login is disabled by default", () => {
+  const previous = process.env.AUTH_REQUIRED;
+  try {
+    delete process.env.AUTH_REQUIRED;
+    assert.equal(isAuthRequired(), false, "local auth is disabled unless explicitly enabled");
+    process.env.AUTH_REQUIRED = "true";
+    assert.equal(isAuthRequired(), true, "deployment can still opt into an auth gate");
+  } finally {
+    if (previous === undefined) {
+      delete process.env.AUTH_REQUIRED;
+    } else {
+      process.env.AUTH_REQUIRED = previous;
+    }
+  }
+
   for (const open of [
     "/api/health",
     "/api/auth/me",

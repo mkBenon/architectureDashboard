@@ -160,7 +160,7 @@ app.addHook("onRequest", async (request, reply) => {
   if (!isAuthRequired() || isPublicRoute(request.url)) {
     return;
   }
-  reply.status(401).send({ authRequired: true, error: "Sign in to use the workbench API." });
+  reply.status(401).send({ authRequired: true, error: "Authentication is required for this workbench API." });
 });
 
 function adoClientOptions() {

@@ -18,6 +18,7 @@ export type PolicyInput = {
   autonomyLevel: AutonomyLevel;
   confidence?: number;
   desiredStatus?: SectionStatus;
+  bmadSource?: boolean;
   sectionStatus?: SectionStatus;
   sectionTitle?: string;
 };
@@ -89,7 +90,17 @@ export function evaluateAgentActionPolicy(input: PolicyInput): PolicyDecision {
     };
   }
 
-  // 3. Bounded auto-apply lane (gated by autonomy level + confidence + section state).
+  // 3. BMAD is a governed method overlay. It can guide and draft, but the
+  // workbench remains the Apply/Reject authority.
+  if (input.bmadSource) {
+    return {
+      contentClass,
+      disposition: "propose",
+      reason: "BMAD-guided workflow output requires human Apply.",
+    };
+  }
+
+  // 4. Bounded auto-apply lane (gated by autonomy level + confidence + section state).
   const confidence = input.confidence ?? 0;
   if (
     input.autonomyLevel === "act" &&
@@ -105,7 +116,7 @@ export function evaluateAgentActionPolicy(input: PolicyInput): PolicyDecision {
     };
   }
 
-  // 4. Default: governed proposal, human Apply required.
+  // 5. Default: governed proposal, human Apply required.
   return {
     contentClass,
     disposition: "propose",

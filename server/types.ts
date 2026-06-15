@@ -1,3 +1,5 @@
+import type { BmadSourceMetadata } from "../src/bmadCatalog.js";
+
 export type StageKey = "standards" | "business" | "hla" | "quality";
 export const DEFAULT_OPCO = "Zambia";
 export type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
@@ -182,6 +184,7 @@ export type ProposedActionPayload = {
   webhookSource?: WebhookSourceMetadata;
   visualDrafts?: SectionVisualDraft[];
   bddDrafts?: BddDraft[];
+  bmadSource?: BmadSourceMetadata;
 };
 
 export type PendingProposalContext = {

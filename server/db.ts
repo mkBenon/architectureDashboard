@@ -6,6 +6,7 @@ import zlib from "node:zlib";
 import { documentsSeed, projectSeed } from "./seed.js";
 import { publishWorkbenchEvent } from "./events.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
+import { BMAD_REFERENCE_MATERIALS } from "../src/bmadCatalog.js";
 import { getRequestActor } from "./request-context.js";
 import {
   assertDocumentReadyText,
@@ -235,6 +236,7 @@ export type WorkbenchSnapshot = {
 };
 
 const referenceMaterialSeed = [
+  ...BMAD_REFERENCE_MATERIALS,
   {
     accessLevel: "public",
     documentType: "BRS",
@@ -1175,6 +1177,7 @@ export function applyProposedAction(
       const policy = evaluateAgentActionPolicy({
         actionType: action.type,
         autonomyLevel: getAutonomyLevel(),
+        bmadSource: Boolean(action.payload.bmadSource),
         confidence: action.payload.confidence,
         sectionStatus: current.status,
         sectionTitle: current.title,
