@@ -117,6 +117,14 @@ export function isAgentToolName(name: string) {
   return AGENT_TOOL_NAMES.has(name);
 }
 
+export function getAgentToolDefinitions(allowedToolNames?: string[]) {
+  if (!allowedToolNames?.length) {
+    return AGENT_TOOL_DEFINITIONS;
+  }
+  const allowed = new Set(allowedToolNames);
+  return AGENT_TOOL_DEFINITIONS.filter((tool) => allowed.has(tool.name));
+}
+
 export function executeAgentTool(
   db: WorkbenchDb,
   context: ChatContext,

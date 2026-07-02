@@ -33,6 +33,7 @@ import {
 import dns from "node:dns/promises";
 import {
   buildChatContext,
+  clearProjectStageContent,
   createDatabase,
   createProject,
   createQaDefect,
@@ -73,6 +74,7 @@ import {
   upsertAdoRemoteRefs,
   upsertApiContractState,
   applyProposedAction,
+  applyProposedActionAndRenderVisuals,
   attachSectionReference,
   createChatSession,
   createReferenceMaterial,
@@ -104,6 +106,7 @@ import {
 } from "./auth.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "./business-alignment.js";
 import { runProjectMonitorScan, startMonitorScheduler } from "./monitor.js";
+import { computeProjectReadiness } from "./readiness.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
@@ -116,6 +119,7 @@ import {
 import { indexUploadWithOpenAI } from "./openai-files.js";
 import { streamAssistantResponse } from "./openai-service.js";
 import { triageWebhookCommentAction } from "./comment-triage.js";
+import { extractTextFromUploadFile } from "./document-text.js";
 import type { ChatContext, ReferenceMaterial, SectionStatus, SectionVisualDraft, StageKey } from "./types.js";
 
 const db = createDatabase();
@@ -235,12 +239,20 @@ async function storeProjectUpload({
   const localPath = path.join(uploadDir, `${Date.now()}-${safeName}`);
   await pipeline(file, fs.createWriteStream(localPath));
   const stat = await fsp.stat(localPath);
+  const extracted = await extractTextFromUploadFile({
+    filename,
+    localPath,
+    mimeType: mimetype,
+  });
   return createUploadRecord(db, {
+    extractedText: extracted.text,
     localPath,
     mimeType: mimetype,
     originalName: filename,
     projectId,
     size: stat.size,
+    textExtractionError: extracted.error,
+    textExtractionStatus: extracted.status,
   });
 }
 
@@ -361,6 +373,20 @@ app.get("/api/projects/:projectId/workbench", async (request) => {
   return getWorkbench(db, projectId);
 });
 
+app.post("/api/projects/:projectId/stage-content/clear", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const body = (request.body ?? {}) as { actorRole?: string };
+  const result = clearProjectStageContent(db, projectId, {
+    actorRole: body.actorRole ?? "Functional Analyst",
+    stages: ["business", "hla", "quality"],
+  });
+  return {
+    ...result,
+    workbench: getWorkbench(db, projectId),
+  };
+});
+
 app.get("/api/projects/:projectId/reference-materials", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
@@ -449,6 +475,12 @@ app.get("/api/projects/:projectId/brs-frs-coverage", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
   return { coverage: checkBrsFrsCoverage(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/readiness", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { readiness: computeProjectReadiness(db, projectId) };
 });
 
 app.get("/api/projects/:projectId/traceability-map", async (request) => {
@@ -718,7 +750,7 @@ app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
 app.post("/api/chat/actions/:actionId/apply", async (request) => {
   const { actionId } = request.params as { actionId: string };
   const body = (request.body ?? {}) as { actorRole?: string; documentId?: string; sectionId?: string };
-  return applyProposedAction(db, actionId, body.actorRole ?? "Functional Analyst", {
+  return applyProposedActionAndRenderVisuals(db, actionId, body.actorRole ?? "Functional Analyst", {
     documentId: body.documentId,
     sectionId: body.sectionId,
   });

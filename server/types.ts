@@ -4,6 +4,13 @@ export type StageKey = "standards" | "business" | "hla" | "quality";
 export const DEFAULT_OPCO = "Zambia";
 export type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
 export type ActionStatus = "pending" | "applied" | "rejected";
+export type AgentKind = "supervisor" | "stage_specialist";
+export type StageAgentRole =
+  | "supervisor"
+  | "standards_specialist"
+  | "business_specialist"
+  | "architecture_specialist"
+  | "qa_specialist";
 export type UploadIndexingStatus = "stored" | "indexing" | "indexed" | "not-indexed" | "failed";
 export type StandardsDocumentCategory = "templates" | "patterns";
 export type SectionVisualKind = "image" | "mermaid" | "plantuml";
@@ -103,6 +110,76 @@ export type SectionVisualDraft = {
   uploadId?: string;
 };
 
+export type StageInterviewEvidenceType =
+  | "standard"
+  | "requirement"
+  | "acceptance_criteria"
+  | "architecture_decision"
+  | "risk"
+  | "api_contract"
+  | "test_evidence"
+  | "approval_evidence";
+
+export type StageInterviewField = {
+  documentId: string;
+  evidenceType: StageInterviewEvidenceType;
+  fieldId: string;
+  label: string;
+  question: string;
+  required: boolean;
+  sectionId: string;
+  stageKey: StageKey;
+};
+
+export type StageInterviewAnswer = {
+  actorRole: string;
+  answer: string;
+  createdAt: string;
+  documentId: string;
+  fieldId: string;
+  id: string;
+  messageId?: string;
+  projectId: string;
+  sectionId: string;
+  sessionId?: string;
+  stageKey: StageKey;
+  updatedAt: string;
+};
+
+export type StageInterviewReusedAnswer = StageInterviewAnswer & {
+  reuseReason: string;
+  sourceFieldId: string;
+  sourceSectionId: string;
+  sourceSectionTitle?: string;
+  targetFieldId: string;
+};
+
+export type StageInterviewFieldProgress = StageInterviewField & {
+  answer?: StageInterviewAnswer;
+  answered: boolean;
+  effectiveAnswered?: boolean;
+  reusedAnswer?: StageInterviewReusedAnswer;
+};
+
+export type StageInterviewProgress = {
+  answeredCount: number;
+  answeredRequiredCount: number;
+  capturedAnswers: StageInterviewAnswer[];
+  documentId: string;
+  effectiveAnsweredRequiredCount?: number;
+  effectiveCapturedAnswers?: Array<StageInterviewAnswer | StageInterviewReusedAnswer>;
+  effectiveNextMissingField?: StageInterviewField;
+  effectiveReady?: boolean;
+  fields: StageInterviewFieldProgress[];
+  nextMissingField?: StageInterviewField;
+  optionalCount: number;
+  ready: boolean;
+  requiredCount: number;
+  reusedAnswers?: StageInterviewReusedAnswer[];
+  sectionId: string;
+  stageKey: StageKey;
+};
+
 export type BddDraft = {
   feature?: string;
   given: string;
@@ -152,6 +229,25 @@ export type ProposedActionPayload = {
   autoApplied?: { at: string; initiatedByRole?: string };
   citations?: string[];
   confidence?: number;
+  clarification?: {
+    answerMessageId?: string;
+    answeredAt?: string;
+    answeredByRole?: string;
+    answerText?: string;
+    blocking: boolean;
+    originalPrompt: string;
+    questions: string[];
+    requiredEvidence: string[];
+    resumedActionId?: string;
+    status: "waiting_for_answer" | "answered";
+  };
+  clarificationSource?: {
+    actionId: string;
+    answerText: string;
+    originalPrompt: string;
+    questions: string[];
+    requiredEvidence: string[];
+  };
   policy?: AgentPolicyDecision;
   revert?: { previousBody: string[]; previousStatus: SectionStatus };
   reverted?: { at: string; byRole?: string };
@@ -180,11 +276,18 @@ export type ProposedActionPayload = {
   derivedWorkItemPlan?: DerivedWorkItemPlan;
   documentIntake?: DocumentIntakeEvent;
   eventContext?: EventContext;
+  interviewSource?: {
+    answerIds: string[];
+    answeredFieldIds: string[];
+    readyAt: string;
+    reusedAnswerIds?: string[];
+  };
   projectIntake?: ProjectIntakeEvent;
   webhookSource?: WebhookSourceMetadata;
   visualDrafts?: SectionVisualDraft[];
   bddDrafts?: BddDraft[];
   bmadSource?: BmadSourceMetadata;
+  agentSource?: AgentSourceMetadata;
 };
 
 export type PendingProposalContext = {
@@ -207,6 +310,7 @@ export type ProposedAction = {
     | "upsert_bdd_test_cases"
     | "propose_ado_work_item_plan"
     | "triage_webhook_comment"
+    | "request_clarification"
     | "set_section_status"
     | "add_comment";
   title: string;
@@ -215,6 +319,58 @@ export type ProposedAction = {
   projectId?: string;
   sessionId?: string;
   status: ActionStatus;
+};
+
+export type StageAgentSkill = {
+  agentRole: Exclude<StageAgentRole, "supervisor">;
+  allowedProposalTypes: ProposedAction["type"][];
+  allowedTools: string[];
+  artifactInstructions: StageAgentArtifactInstruction[];
+  description: string;
+  doneCriteria: string[];
+  guardrails: string[];
+  handoffTriggers: string[];
+  mission: string;
+  outputArtifacts: string[];
+  requiredEvidence: string[];
+  requiredInputs: string[];
+  reviewChecklist: string[];
+  sectionRules: StageAgentSectionRule[];
+  skillId: string;
+  stageKey: StageKey;
+  targetDocuments: string[];
+  targetSections: string[];
+  toolUsePolicy: string[];
+  whenToUse: string[];
+};
+
+export type StageAgentArtifactInstruction = {
+  artifact: string;
+  bmadWorkflowIds?: string[];
+  expectedShape: string[];
+  proposalType: ProposedAction["type"];
+  targetSections: string[];
+};
+
+export type StageAgentSectionRule = {
+  rules: string[];
+  sectionId: string;
+};
+
+export type AgentRoutingDecision = {
+  agentRole: StageAgentRole;
+  confidence: number;
+  handoffReason: string;
+  matchedSignals: string[];
+  skillId: string;
+  stageKey: StageKey;
+};
+
+export type AgentSourceMetadata = {
+  agentRole: StageAgentRole;
+  handoffReason?: string;
+  skillId: string;
+  stageKey: StageKey;
 };
 
 export type WebhookDecision =
@@ -314,9 +470,21 @@ export type WorkflowExecution = {
 
 export type ChatContext = {
   activeStage: StageKey;
+  agentRouting?: AgentRoutingDecision;
+  agentSkill?: StageAgentSkill;
   attachedUploadIds?: string[];
+  clarificationActionId?: string;
+  clarificationAnswer?: {
+    actionId: string;
+    answer: string;
+    originalPrompt: string;
+    questions: string[];
+    requiredEvidence: string[];
+  };
   currentDocumentId?: string;
   currentRole?: string;
+  interviewMode?: boolean;
+  interviewProgress?: StageInterviewProgress;
   opco: typeof DEFAULT_OPCO;
   pendingProposal?: PendingProposalContext;
   selectedSectionId?: string;

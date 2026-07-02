@@ -5,9 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import {
   applyProposedAction,
+  applyProposedActionAndRenderVisuals,
   buildChatContext,
   attachSectionReference,
   cleanScenarioTitle,
+  clearProjectStageContent,
   clearSeedQaArtifacts,
   closeDatabase,
   completeAgentRun,
@@ -42,15 +44,19 @@ import {
   getQaWorkbench,
   getDefaultProjectId,
   getProject,
+  getProposedAction,
   getQaEvidence,
   getSection,
   getSectionSyncMetadata,
   getTraceabilityMap,
+  getUpload,
   getWorkbench,
   insertProposedAction,
   listAdoRemoteRefs,
   listAgentRuns,
+  listDocuments,
   listInboxActions,
+  listStageInterviewProgress,
   listProjects,
   listReferenceMaterials,
   listWebhookEvents,
@@ -69,6 +75,7 @@ import {
   setSectionSyncMetadata,
   updateProject,
   updateStandardsDocument,
+  upsertStageInterviewAnswer,
   upsertAdoRemoteRefs,
   upsertApiContractState,
 } from "../server/db.js";
@@ -97,17 +104,24 @@ import {
   generateAssistantText,
   normalizeProposedSectionText,
   retargetChatContextForPrompt,
+  streamAssistantResponse,
 } from "../server/openai-service.js";
 import { subscribeWorkbenchEvents, type WorkbenchEvent } from "../server/events.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, isAgentToolName } from "../server/agent/tools.js";
-import { assistantAnswerResponseFormat, isAdviceOnlyAnswer, parseAssistantAnswer } from "../server/agent/schema.js";
+import { assistantAnswerResponseFormat, isAdviceOnlyAnswer, isBlockingClarificationAnswer, parseAssistantAnswer } from "../server/agent/schema.js";
 import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
+import { applyStageAgentRouting, selectStageAgentRouting } from "../server/agent/supervisor.js";
+import { evaluateSkillProposalType, getStageAgentSkill, listStageAgentSkills } from "../server/agent/stage-skills.js";
 import { isAuthRequired, isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "../server/business-alignment.js";
 import { computeProjectFindings, runProjectMonitorScan } from "../server/monitor.js";
-import type { ChatContext } from "../server/types.js";
+import { computeProjectReadiness } from "../server/readiness.js";
+import { extractDocxText } from "../server/document-text.js";
+import type { ChatContext, ProposedAction } from "../server/types.js";
+import { documentsSeed } from "../server/seed.js";
+import { getInterviewFieldsForTarget, listStageInterviewFields } from "../server/stage-interview.js";
 import {
   BMAD_CONTRIBUTIONS,
   buildBmadPrompt,
@@ -117,6 +131,61 @@ import {
 
 function tempDb() {
   return createDatabase(`file:${path.join(os.tmpdir(), `workbench-${crypto.randomUUID()}.sqlite`)}`);
+}
+
+function createStoredZip(entries: Array<{ name: string; text: string }>) {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, "utf8");
+    const data = Buffer.from(entry.text, "utf8");
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt32LE(0, 10);
+    localHeader.writeUInt32LE(0, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(name.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, name, data);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt32LE(0, 12);
+    centralHeader.writeUInt32LE(0, 16);
+    centralHeader.writeUInt32LE(data.length, 20);
+    centralHeader.writeUInt32LE(data.length, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt32LE(0, 34);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, name);
+    offset += localHeader.length + name.length + data.length;
+  }
+
+  const localData = Buffer.concat(localParts);
+  const centralData = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralData.length, 12);
+  end.writeUInt32LE(localData.length, 16);
+  end.writeUInt16LE(0, 20);
+  return Buffer.concat([localData, centralData, end]);
 }
 
 function createAdoProjectPullFetch() {
@@ -1140,6 +1209,57 @@ test("PlantUML prompts produce visual proposals that can be applied to a section
   closeDatabase(db);
 });
 
+test("governed apply renders PlantUML visuals when a renderer is available", async () => {
+  const previousMockRender = process.env.PLANTUML_MOCK_RENDER;
+  process.env.PLANTUML_MOCK_RENDER = "true";
+  const db = tempDb();
+  const context = buildChatContext(db, {
+    activeStage: "hla",
+    currentDocumentId: "hla-pack",
+    projectId: "default-project",
+    selectedSectionId: "adrs",
+  });
+  const result = buildDeterministicAssistantResult(
+    "Create a PlantUML sequence diagram for bundle purchase showing Customer, Mobile App, API Gateway, Product Catalog, Order Service, Billing, Notification Service, and ADO Wiki traceability.",
+    context,
+    db,
+  );
+  const session = createChatSession(db, {
+    documentId: "hla-pack",
+    projectId: "default-project",
+    sectionId: "adrs",
+    stageKey: "hla",
+    title: "Rendered Visual Session",
+  });
+  const action = insertProposedAction(db, {
+    payload: result.action.payload,
+    projectId: "default-project",
+    rationale: result.action.rationale,
+    sessionId: session.id,
+    title: result.action.title,
+    type: result.action.type,
+  });
+
+  try {
+    const applied = await applyProposedActionAndRenderVisuals(db, action.id, "Architect");
+
+    assert.equal(applied.updatedVisuals.length, 1);
+    assert.equal(applied.updatedVisuals[0].kind, "plantuml");
+    assert.equal(applied.updatedVisuals[0].renderStatus, "rendered");
+    assert.equal(applied.updatedVisuals[0].renderMimeType, "image/svg+xml");
+    assert.ok(applied.updatedVisuals[0].localPath);
+    assert.equal(fs.existsSync(applied.updatedVisuals[0].localPath ?? ""), true);
+    fs.rmSync(applied.updatedVisuals[0].localPath ?? "", { force: true });
+  } finally {
+    if (previousMockRender === undefined) {
+      delete process.env.PLANTUML_MOCK_RENDER;
+    } else {
+      process.env.PLANTUML_MOCK_RENDER = previousMockRender;
+    }
+    closeDatabase(db);
+  }
+});
+
 test("PlantUML sequence prompts produce deterministic sequence diagram proposals", () => {
   const db = tempDb();
   const context = buildChatContext(db, {
@@ -1498,6 +1618,28 @@ test("uploads are stored as local metadata before OpenAI indexing", () => {
   assert.equal(upload.indexing_status, "stored");
 
   closeDatabase(db);
+});
+
+test("DOCX upload text extraction reads Word document paragraphs", () => {
+  const docx = createStoredZip([
+    {
+      name: "word/document.xml",
+      text: [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        "<w:body>",
+        "<w:p><w:r><w:t>Studio Sync Business Requirements Specification</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Build a project management system with schedule, task, and approval workflows.</w:t></w:r></w:p>",
+        "</w:body>",
+        "</w:document>",
+      ].join(""),
+    },
+  ]);
+
+  const text = extractDocxText(docx);
+
+  assert.match(text, /Studio Sync Business Requirements Specification/);
+  assert.match(text, /project management system/);
 });
 
 test("standards template and pattern documents can be created, updated, listed, and deleted", () => {
@@ -1891,6 +2033,1317 @@ test("agent read tools return grounded workbench data and reject unknown tools",
   closeDatabase(db);
 });
 
+test("stage agent skills define governed stage capabilities", () => {
+  const skills = listStageAgentSkills();
+  assert.equal(skills.length, 4);
+  assert.deepEqual(
+    skills.map((skill) => skill.stageKey).sort(),
+    ["business", "hla", "quality", "standards"],
+  );
+
+  for (const skill of skills) {
+    assert.ok(skill.skillId.startsWith("stage-skill-"));
+    assert.ok(skill.agentRole.endsWith("_specialist"));
+    assert.ok(skill.allowedTools.length > 0);
+    assert.ok(skill.allowedProposalTypes.length > 0);
+    assert.ok(skill.outputArtifacts.length > 0);
+    assert.ok(skill.mission.length > 40, `${skill.skillId} needs a substantive mission`);
+    assert.ok(skill.whenToUse.length > 0, `${skill.skillId} needs usage guidance`);
+    assert.ok(skill.requiredInputs.length > 0, `${skill.skillId} needs required inputs`);
+    assert.ok(skill.requiredEvidence.length > 0, `${skill.skillId} needs required evidence`);
+    assert.ok(
+      skill.requiredEvidence.some((item) => /ask before drafting/i.test(item)),
+      `${skill.skillId} must define when to ask clarifying questions`,
+    );
+    assert.ok(skill.toolUsePolicy.length > 0, `${skill.skillId} needs a tool-use policy`);
+    assert.ok(skill.artifactInstructions.length > 0, `${skill.skillId} needs artifact instructions`);
+    assert.ok(skill.sectionRules.length > 0, `${skill.skillId} needs section rules`);
+    assert.ok(skill.handoffTriggers.length > 0, `${skill.skillId} needs handoff triggers`);
+    assert.ok(skill.doneCriteria.length > 0, `${skill.skillId} needs done criteria`);
+    assert.ok(skill.guardrails.some((guardrail) => /never/i.test(guardrail)));
+    assert.ok(skill.reviewChecklist.length > 0);
+    assert.ok(skill.targetDocuments.length > 0);
+    assert.ok(skill.targetSections.length > 0);
+    for (const toolName of skill.allowedTools) {
+      assert.equal(isAgentToolName(toolName), true, `${skill.skillId} advertises a known read-only tool`);
+    }
+    for (const instruction of skill.artifactInstructions) {
+      assert.ok(instruction.expectedShape.length > 0, `${skill.skillId} ${instruction.artifact} needs output shape`);
+      assert.equal(
+        skill.allowedProposalTypes.includes(instruction.proposalType),
+        true,
+        `${skill.skillId} artifact ${instruction.artifact} uses an allowed proposal type`,
+      );
+      for (const targetSection of instruction.targetSections) {
+        assert.equal(
+          skill.targetSections.includes(targetSection),
+          true,
+          `${skill.skillId} artifact ${instruction.artifact} targets a known section`,
+        );
+      }
+      for (const workflowId of instruction.bmadWorkflowIds ?? []) {
+        assert.ok(
+          BMAD_CONTRIBUTIONS.some(
+            (contribution) =>
+              contribution.workflowId === workflowId &&
+              contribution.stageKey === skill.stageKey &&
+              instruction.targetSections.includes(contribution.targetSectionId),
+          ),
+          `${skill.skillId} references known BMAD workflow ${workflowId}`,
+        );
+      }
+    }
+    for (const sectionRule of skill.sectionRules) {
+      assert.equal(
+        skill.targetSections.includes(sectionRule.sectionId),
+        true,
+        `${skill.skillId} section rule targets a known section`,
+      );
+      assert.ok(sectionRule.rules.length > 0, `${skill.skillId} ${sectionRule.sectionId} needs rules`);
+    }
+    assert.equal(skill.allowedProposalTypes.includes("set_section_status"), false, "skills cannot approve gates");
+    assert.equal(skill.allowedProposalTypes.includes("propose_ado_work_item_plan"), false, "skills do not publish backlog plans");
+    assert.equal(skill.allowedProposalTypes.includes("request_clarification"), true, "skills can ask governed questions");
+  }
+
+  const qaSkill = skills.find((skill) => skill.stageKey === "quality");
+  assert.ok(qaSkill);
+  assert.equal(qaSkill?.targetSections.includes("hla-approval"), false, "QA skill cannot target architecture approval");
+  assert.equal(qaSkill?.allowedTools.includes("read_qa_summary"), true, "QA skill can inspect QA state");
+  const hlaSkill = skills.find((skill) => skill.stageKey === "hla");
+  assert.equal(hlaSkill?.allowedTools.includes("read_qa_summary"), false, "architecture specialist avoids QA-only state tools");
+});
+
+test("stage skill proposal-type guard permits charter types and blocks out-of-charter types", () => {
+  const standards = getStageAgentSkill("standards");
+  const business = getStageAgentSkill("business");
+  const hla = getStageAgentSkill("hla");
+  const quality = getStageAgentSkill("quality");
+
+  // Every specialist can draft prose and ask governed questions.
+  for (const skill of [standards, business, hla, quality]) {
+    assert.equal(evaluateSkillProposalType(skill, "append_section_paragraph").allowed, true);
+    assert.equal(evaluateSkillProposalType(skill, "replace_section_body").allowed, true);
+    assert.equal(evaluateSkillProposalType(skill, "request_clarification").allowed, true);
+  }
+
+  // Visuals belong to business and architecture charters only.
+  assert.equal(evaluateSkillProposalType(business, "add_section_visuals").allowed, true);
+  assert.equal(evaluateSkillProposalType(hla, "add_section_visuals").allowed, true);
+  assert.equal(evaluateSkillProposalType(standards, "add_section_visuals").allowed, false);
+  assert.equal(evaluateSkillProposalType(quality, "add_section_visuals").allowed, false);
+
+  // BDD upserts are the QA specialist's charter alone.
+  assert.equal(evaluateSkillProposalType(quality, "upsert_bdd_test_cases").allowed, true);
+  assert.equal(evaluateSkillProposalType(standards, "upsert_bdd_test_cases").allowed, false);
+  assert.equal(evaluateSkillProposalType(business, "upsert_bdd_test_cases").allowed, false);
+  assert.equal(evaluateSkillProposalType(hla, "upsert_bdd_test_cases").allowed, false);
+
+  const blocked = evaluateSkillProposalType(standards, "add_section_visuals");
+  assert.equal(blocked.allowed, false);
+  if (!blocked.allowed) {
+    assert.match(blocked.reason, /standards_specialist/);
+    assert.match(blocked.reason, /add_section_visuals/);
+  }
+});
+
+test("out-of-charter agent proposals are downgraded to advice instead of pending actions", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+
+    // Standards specialist may not propose visuals: prompt becomes advice only.
+    const standardsSession = createChatSession(db, {
+      documentId: "standards-os",
+      projectId: "default-project",
+      sectionId: "gates",
+      stageKey: "standards",
+      title: "Standards visual probe",
+    });
+    const standardsActions: ProposedAction[] = [];
+    let standardsText = "";
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "standards-os",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "gates",
+        },
+        prompt: "Draw a mermaid diagram of the governance gate flow",
+        sessionId: String(standardsSession.id),
+      },
+      {
+        onAction: (action) => standardsActions.push(action),
+        onDelta: (delta) => {
+          standardsText += delta;
+        },
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(standardsActions.length, 0, "standards specialist must not create a visuals action");
+    assert.equal(
+      getWorkbench(db, "default-project").pendingActions.length,
+      0,
+      "no pending action may be created for an out-of-charter proposal",
+    );
+    assert.match(standardsText, /governance note/i);
+    assert.match(standardsText, /standards_specialist/);
+
+    // Architecture specialist keeps its visual charter: same prompt still proposes.
+    const hlaSession = createChatSession(db, {
+      documentId: "hla-pack",
+      projectId: "default-project",
+      sectionId: "context",
+      stageKey: "hla",
+      title: "HLA visual probe",
+    });
+    const hlaActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "hla-pack",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "context",
+        },
+        prompt: "Draw a mermaid diagram of the architecture context flow",
+        sessionId: String(hlaSession.id),
+      },
+      {
+        onAction: (action) => hlaActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(hlaActions.length, 1);
+    assert.equal(hlaActions[0].type, "add_section_visuals");
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("stage interview catalog covers seeded document sections", () => {
+  const fields = listStageInterviewFields();
+
+  for (const document of documentsSeed) {
+    for (const section of document.sections) {
+      const sectionFields = fields.filter(
+        (field) =>
+          field.stageKey === document.stageKey &&
+          field.documentId === document.id &&
+          field.sectionId === section.id,
+      );
+      assert.ok(sectionFields.length >= 2, `${document.id}/${section.id} has interview fields`);
+      assert.ok(sectionFields.every((field) => field.required), `${document.id}/${section.id} fields are required`);
+      assert.ok(sectionFields.every((field) => field.question.includes(section.title)), `${section.title} is named in questions`);
+      assert.equal(new Set(sectionFields.map((field) => field.fieldId)).size, sectionFields.length);
+    }
+  }
+});
+
+test("project readiness aggregates per-stage status and named blockers", () => {
+  const db = tempDb();
+  const readiness = computeProjectReadiness(db, "default-project");
+
+  assert.equal(readiness.projectId, "default-project");
+  assert.deepEqual(Object.keys(readiness.stages).sort(), ["business", "hla", "quality", "standards"]);
+  for (const stage of Object.values(readiness.stages)) {
+    assert.ok(stage.sectionCount > 0, `${stage.stageKey} counts its sections`);
+    assert.ok(
+      ["not_started", "in_progress", "blocked", "ready_for_review", "approved"].includes(stage.status),
+      `${stage.stageKey} has a valid status`,
+    );
+    for (const blocker of stage.blockers) {
+      assert.ok(blocker.message.length > 0, "every blocker explains itself");
+      assert.ok(["info", "warning", "critical"].includes(blocker.severity));
+    }
+  }
+
+  closeDatabase(db);
+});
+
+test("stage readiness reflects approval, pending clarification, and stage reset lifecycles", () => {
+  const db = tempDb();
+
+  // Approving every standards section marks the stage approved.
+  const standardsDocuments = listDocuments(db, "default-project").filter(
+    (document) => document.stageKey === "standards",
+  );
+  assert.ok(standardsDocuments.length > 0);
+  for (const document of standardsDocuments) {
+    for (const section of document.sections) {
+      setSectionStatus(db, document.id, section.id, "Approved");
+    }
+  }
+  assert.equal(computeProjectReadiness(db, "default-project").stages.standards.status, "approved");
+
+  // A pending clarification blocks the stage: inputs may be captured, but the
+  // owner's answer is still needed — never a misleading "complete" state.
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "objectives",
+    stageKey: "business",
+    title: "Readiness probe",
+  });
+  insertProposedAction(db, {
+    payload: {
+      assistantMessage: "I need the KPI baseline before drafting objectives.",
+      clarification: {
+        blocking: true,
+        originalPrompt: "Draft the business objectives",
+        questions: ["What is the KPI baseline and target?"],
+        requiredEvidence: [],
+        status: "waiting_for_answer",
+      },
+      documentId: "brs",
+      sectionId: "objectives",
+    },
+    projectId: "default-project",
+    rationale: "Clarification needed before drafting.",
+    sessionId: session.id,
+    title: "Clarification: Business Objectives",
+    type: "request_clarification",
+  });
+  const business = computeProjectReadiness(db, "default-project").stages.business;
+  assert.equal(business.clarificationPending, true);
+  assert.equal(business.status, "blocked");
+  assert.ok(
+    business.blockers.some(
+      (blocker) => blocker.kind === "clarification" && /answer still needed/i.test(blocker.message),
+    ),
+  );
+
+  // Clearing downstream stages returns them to not started while standards
+  // approval is preserved.
+  clearProjectStageContent(db, "default-project");
+  const cleared = computeProjectReadiness(db, "default-project");
+  assert.equal(cleared.stages.hla.status, "not_started");
+  assert.equal(cleared.stages.quality.status, "not_started");
+  assert.equal(cleared.stages.standards.status, "approved");
+
+  closeDatabase(db);
+});
+
+test("stage interview asks section-specific questions for key sections in every stage", () => {
+  const questionFor = (documentId: string, sectionId: string, suffix: "source" | "outcome") => {
+    const field = getInterviewFieldsForTarget(documentId, sectionId).find((item) =>
+      item.fieldId.endsWith(`.${suffix}`),
+    );
+    assert.ok(field, `${documentId}.${sectionId}.${suffix} interview field exists`);
+    return field?.question ?? "";
+  };
+
+  // Business stage: objectives demand measurable targets; requirements demand BR IDs.
+  assert.match(questionFor("brs", "objectives", "outcome"), /KPI|baseline|target value/i);
+  assert.match(questionFor("brs", "requirements", "outcome"), /BR-/);
+  assert.match(questionFor("frs", "functional-reqs", "source"), /BR-|business requirement/i);
+  assert.match(questionFor("frs", "acceptance", "outcome"), /given.*when.*then/i);
+
+  // HLA stage: ADRs need decision structure; target state needs ownership.
+  assert.match(questionFor("hla-pack", "adrs", "outcome"), /alternatives|consequences/i);
+  assert.match(questionFor("hla-pack", "target", "outcome"), /capabilit|ownership|operating/i);
+
+  // QA stage: test cases trace to requirements and define executable outcomes.
+  assert.match(questionFor("qa-assurance", "test-cases", "source"), /requirement|acceptance criterion/i);
+  assert.match(questionFor("qa-assurance", "test-cases", "outcome"), /precondition|expected result|given/i);
+
+  // Standards stage: gates name their approver and mandatory evidence.
+  assert.match(questionFor("standards-os", "gates", "outcome"), /approver|evidence/i);
+
+  // Sections without a tailored catalog entry keep the generic stage question.
+  assert.match(
+    questionFor("brs", "exec-summary", "source"),
+    /business problem, requirement, stakeholder, or source document/i,
+  );
+});
+
+test("stage interview captures one answer without creating a proposal until required inputs are complete", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+    title: "BRS interview",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const actions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "problem",
+        },
+        prompt: "Customers struggle to buy eligible bundles consistently across digital and assisted channels.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const progress = listStageInterviewProgress(db, "default-project").find(
+      (item) => item.documentId === "brs" && item.sectionId === "problem",
+    );
+    assert.equal(actions.length, 0);
+    assert.equal(getWorkbench(db, "default-project").pendingActions.length, 0);
+    assert.equal(progress?.answeredRequiredCount, 1);
+    assert.equal(progress?.requiredCount, 2);
+    assert.ok(progress?.nextMissingField);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("stage interview reads attached source documents before asking follow-up questions", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-interview-upload-"));
+  const sourcePath = path.join(sourceDir, "studio-sync-brs.txt");
+  const sourceText =
+    "Studio Sync is a project management system for planning work, tracking tasks, managing approvals, and reporting delivery progress across teams. The BRS defines the executive summary, project scope, business stakeholders, measurable outcomes, acceptance criteria, and traceability needs for governed delivery.";
+  fs.writeFileSync(sourcePath, sourceText);
+  const upload = createUploadRecord(db, {
+    localPath: sourcePath,
+    mimeType: "text/plain",
+    originalName: "STUDIO SYNC BUSINESS REQUIREMENTS SPECIFICATION.txt",
+    projectId: "default-project",
+    size: 4096,
+  });
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "BRS source intake",
+  });
+  upsertStageInterviewAnswer(db, {
+    answer: "A new project that is aimed at building a project management system.",
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    sessionId: String(session.id),
+    stageKey: "business",
+  });
+  const before = getSection(db, "brs", "exec-summary").body;
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const actions: ProposedAction[] = [];
+    let assistantText = "";
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "exec-summary",
+        },
+        prompt: "I uploaded the Studio Sync business requirements document.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: (delta) => {
+          assistantText += delta;
+        },
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const progress = listStageInterviewProgress(db, "default-project").find(
+      (item) => item.documentId === "brs" && item.sectionId === "exec-summary",
+    );
+    assert.equal(progress?.ready, true);
+    assert.equal(progress?.capturedAnswers.length, 2);
+    assert.ok(progress?.capturedAnswers.every((answer) => answer.answer.includes("Studio Sync")));
+    assert.equal(String(getUpload(db, String(upload.id)).text_extraction_status), "extracted");
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].status, "pending");
+    assert.ok(assistantText.trim().length > 0);
+    assert.deepEqual(getSection(db, "brs", "exec-summary").body, before);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+    fs.rmSync(sourceDir, { force: true, recursive: true });
+  }
+});
+
+test("stage interview reuses same-document source context for sibling BRS sections", () => {
+  const db = tempDb();
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "BRS executive summary interview",
+  });
+
+  try {
+    const sourceAnswer = upsertStageInterviewAnswer(db, {
+      answer:
+        "Studio Sync is a project management system for planning work, tracking tasks, managing approvals, and reporting delivery progress across teams.",
+      documentId: "brs",
+      fieldId: "brs.exec-summary.source",
+      projectId: "default-project",
+      sectionId: "exec-summary",
+      sessionId: String(session.id),
+      stageKey: "business",
+    });
+
+    const objectivesProgress = listStageInterviewProgress(db, "default-project").find(
+      (item) => item.documentId === "brs" && item.sectionId === "objectives",
+    );
+
+    assert.equal(objectivesProgress?.answeredRequiredCount, 0);
+    assert.equal(objectivesProgress?.effectiveAnsweredRequiredCount, 1);
+    assert.equal(objectivesProgress?.reusedAnswers?.[0].id, sourceAnswer?.id);
+    assert.equal(objectivesProgress?.reusedAnswers?.[0].sourceSectionTitle, "Executive Summary");
+    assert.equal(objectivesProgress?.effectiveNextMissingField?.fieldId, "brs.objectives.outcome");
+    assert.match(objectivesProgress?.effectiveNextMissingField?.question ?? "", /KPI|baseline|target value/i);
+  } finally {
+    closeDatabase(db);
+  }
+});
+
+test("same-document section memory drives proposal lineage without mutating target section", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const execSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "BRS executive summary interview",
+  });
+  const objectivesSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "objectives",
+    stageKey: "business",
+    title: "BRS objectives interview",
+  });
+  const sourceAnswer = upsertStageInterviewAnswer(db, {
+    answer:
+      "Studio Sync is a project management system for planning work, tracking tasks, managing approvals, and reporting delivery progress across teams.",
+    documentId: "brs",
+    fieldId: "brs.exec-summary.source",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    sessionId: String(execSession.id),
+    stageKey: "business",
+  });
+  const before = getSection(db, "brs", "objectives").body;
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const actions: ProposedAction[] = [];
+    let assistantText = "";
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "objectives",
+        },
+        prompt:
+          "The measurable objective is to reduce manual report collation delays and give managers timely visibility of work progress and approvals.",
+        sessionId: String(objectivesSession.id),
+      },
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: (delta) => {
+          assistantText += delta;
+        },
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const progress = listStageInterviewProgress(db, "default-project").find(
+      (item) => item.documentId === "brs" && item.sectionId === "objectives",
+    );
+    assert.equal(progress?.ready, false);
+    assert.equal(progress?.effectiveReady, true);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].status, "pending");
+    assert.deepEqual(actions[0].payload.interviewSource?.answerIds.length, 1);
+    assert.deepEqual(actions[0].payload.interviewSource?.reusedAnswerIds, [sourceAnswer?.id]);
+    assert.match(assistantText, /draft|proposal/i);
+    assert.deepEqual(getSection(db, "brs", "objectives").body, before);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("clarification questions covered by reused section memory are suppressed", () => {
+  const db = tempDb();
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "BRS executive summary interview",
+  });
+
+  try {
+    upsertStageInterviewAnswer(db, {
+      answer:
+        "Studio Sync is a project management system for planning work, tracking tasks, managing approvals, and reporting delivery progress across teams.",
+      documentId: "brs",
+      fieldId: "brs.exec-summary.source",
+      projectId: "default-project",
+      sectionId: "exec-summary",
+      sessionId: String(session.id),
+      stageKey: "business",
+    });
+    const context = buildChatContext(db, {
+      activeStage: "business",
+      currentDocumentId: "brs",
+      projectId: "default-project",
+      selectedSectionId: "objectives",
+    });
+    const result = buildDeterministicAssistantResult(
+      "What information is missing before drafting this business section?",
+      context,
+      db,
+    );
+
+    assert.equal(result.action.type, "request_clarification");
+    assert.deepEqual(result.action.payload.clarification?.questions, [
+      "What measurable objective, success measure, or BR-ID should the draft trace to?",
+      "What scope boundary, stakeholder, acceptance criterion, or source document should be treated as authoritative?",
+    ]);
+  } finally {
+    closeDatabase(db);
+  }
+});
+
+test("stage interview creates one governed proposal when the section is ready without mutating content", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+    title: "BRS interview ready",
+  });
+  const before = getSection(db, "brs", "problem").body;
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "problem",
+        },
+        prompt: "Customers struggle to buy eligible bundles consistently across digital and assisted channels.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: () => undefined,
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const actions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "problem",
+        },
+        prompt: "The measurable outcome is a traceable bundle purchase journey with clear eligibility, confirmation, and exception handling.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const progress = listStageInterviewProgress(db, "default-project").find(
+      (item) => item.documentId === "brs" && item.sectionId === "problem",
+    );
+    const after = getSection(db, "brs", "problem").body;
+    assert.equal(progress?.ready, true);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].status, "pending");
+    assert.ok(actions[0].payload.interviewSource?.answerIds.length === 2);
+    assert.deepEqual(after, before);
+    assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === actions[0].id), true);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("each stage specialist can create a blocking clarification action", () => {
+  const db = tempDb();
+  const workbench = getWorkbench(db, "default-project");
+
+  for (const stage of ["standards", "business", "hla", "quality"] as const) {
+    const document = workbench.documents.find((item) => item.stageKey === stage);
+    assert.ok(document, `${stage} document exists`);
+    const section = document!.sections[0];
+    const context = buildChatContext(db, {
+      activeStage: stage,
+      currentDocumentId: document!.id,
+      projectId: stage === "standards" ? GLOBAL_STANDARDS_SCOPE_ID : "default-project",
+      selectedSectionId: section.id,
+    });
+    const routing = selectStageAgentRouting("What information is missing before drafting this section?", context);
+    const result = buildDeterministicAssistantResult(
+      "What information is missing before drafting this section?",
+      applyStageAgentRouting(context, routing),
+      db,
+    );
+
+    assert.equal(result.action.type, "request_clarification", `${stage} asks before unsupported drafting`);
+    assert.equal(result.action.payload.clarification?.blocking, true);
+    assert.ok((result.action.payload.clarification?.questions ?? []).length > 0);
+    assert.equal(result.action.payload.agentSource?.stageKey, stage);
+  }
+
+  closeDatabase(db);
+});
+
+test("supervisor routes active-stage work to a stage skill and preserves proposal lineage", () => {
+  const db = tempDb();
+  const context = buildChatContext(db, {
+    activeStage: "hla",
+    currentDocumentId: "hla-pack",
+    projectId: "default-project",
+    selectedSectionId: "adrs",
+  });
+  const routing = selectStageAgentRouting("Draft an ADR for the target architecture sequence diagram", context);
+  assert.equal(routing.stageKey, "hla");
+  assert.equal(routing.agentRole, "architecture_specialist");
+  assert.equal(routing.skillId, "stage-skill-hla-architecture");
+
+  const routed = applyStageAgentRouting(context, routing);
+  const prompt = buildSystemPrompt(routed);
+  assert.match(prompt, /Stage skill profile:/);
+  assert.match(prompt, /architecture_specialist/);
+  assert.match(prompt, /Mission:/);
+  assert.match(prompt, /Required evidence:/);
+  assert.match(prompt, /Tool-use policy:/);
+  assert.match(prompt, /Artifact instructions:/);
+  assert.match(prompt, /Done criteria:/);
+
+  const result = buildDeterministicAssistantResult("Draft an ADR for the target architecture", routed, db);
+  assert.equal(result.action.payload.agentSource?.agentRole, "architecture_specialist");
+  assert.equal(result.action.payload.agentSource?.skillId, "stage-skill-hla-architecture");
+  assert.equal(result.action.payload.agentSource?.stageKey, "hla");
+  assert.equal(routed.agentSkill?.allowedProposalTypes.includes(result.action.type), true);
+  assert.equal(Boolean(result.action.payload.autoApplied), false);
+  closeDatabase(db);
+});
+
+test("supervisor asks a durable clarification and resumes from the chat answer", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "hla-pack",
+    projectId: "default-project",
+    sectionId: "architecture-context",
+    stageKey: "hla",
+    title: "Clarification session",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const firstActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "hla-pack",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "architecture-context",
+        },
+        prompt: "What information is missing before drafting this architecture section?",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => firstActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(firstActions.length, 1);
+    assert.equal(firstActions[0].type, "request_clarification");
+    assert.equal(firstActions[0].payload.clarification?.status, "waiting_for_answer");
+    assert.equal(firstActions[0].payload.agentSource?.agentRole, "architecture_specialist");
+    assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === firstActions[0].id), true);
+
+    const resumedActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "hla-pack",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "architecture-context",
+        },
+        prompt: "Use BR-001 bundle purchase readiness, FRS acceptance criteria AC-001, and the API gateway dependency as the architecture evidence.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => resumedActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const afterAnswer = getWorkbench(db, "default-project");
+    const answered = afterAnswer.governedActions.find((item) => item.id === firstActions[0].id);
+    assert.equal(answered?.status, "applied");
+    assert.equal(answered?.payload.clarification?.status, "answered");
+    assert.ok(answered?.payload.clarification?.answerMessageId);
+    assert.equal(answered?.payload.clarification?.resumedActionId, resumedActions[0].id);
+    assert.equal(afterAnswer.pendingActions.some((item) => item.id === firstActions[0].id), false);
+    assert.equal(afterAnswer.pendingActions.some((item) => item.id === resumedActions[0].id), true);
+    assert.notEqual(resumedActions[0].type, "request_clarification");
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("explicit clarification action id resumes the correct section even when the visible target changed", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "hla-pack",
+    projectId: "default-project",
+    sectionId: "architecture-context",
+    stageKey: "hla",
+    title: "Explicit clarification session",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const firstActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "hla-pack",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "architecture-context",
+        },
+        prompt: "What information is missing before drafting this architecture section?",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => firstActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(firstActions.length, 1);
+    assert.equal(firstActions[0].type, "request_clarification");
+
+    const resumedActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          clarificationActionId: firstActions[0].id,
+          currentDocumentId: "hla-pack",
+          currentRole: "Architect",
+          projectId: "default-project",
+          selectedSectionId: "target-architecture",
+        },
+        prompt: "Use BR-001, AC-001, latency under 300 ms, and API gateway dependency as the architecture evidence.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => resumedActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const afterAnswer = getWorkbench(db, "default-project");
+    const answered = afterAnswer.governedActions.find((item) => item.id === firstActions[0].id);
+    assert.equal(answered?.status, "applied");
+    assert.equal(answered?.payload.clarification?.status, "answered");
+    assert.equal(answered?.payload.clarification?.resumedActionId, resumedActions[0].id);
+    assert.equal(resumedActions[0].payload.documentId, "hla-pack");
+    assert.equal(resumedActions[0].payload.sectionId, firstActions[0].payload.sectionId);
+    assert.notEqual(resumedActions[0].payload.sectionId, "target-architecture");
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("explicit clarification answers can resume from a different chat session in the same project", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const originalSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "Original clarification session",
+  });
+  const currentSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "Current browser session",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const clarificationActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "What information is missing before drafting this business section?",
+        sessionId: String(originalSession.id),
+      },
+      {
+        onAction: (action) => clarificationActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(clarificationActions.length, 1);
+    assert.equal(clarificationActions[0].sessionId, String(originalSession.id));
+
+    const beforeBody = getSection(db, "brs", "requirements").body.join(" ");
+    const resumedActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          clarificationActionId: clarificationActions[0].id,
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "This is an internal business tool for managing the budget and delivery of a project.",
+        sessionId: String(currentSession.id),
+      },
+      {
+        onAction: (action) => resumedActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(resumedActions.length, 1);
+    assert.notEqual(resumedActions[0].type, "request_clarification");
+    assert.equal(resumedActions[0].status, "pending");
+    assert.equal(resumedActions[0].sessionId, String(currentSession.id));
+    assert.equal(resumedActions[0].payload.clarificationSource?.actionId, clarificationActions[0].id);
+
+    const answered = getProposedAction(db, clarificationActions[0].id);
+    assert.equal(answered.status, "applied");
+    assert.equal(answered.payload.clarification?.status, "answered");
+    assert.equal(answered.payload.clarification?.resumedActionId, resumedActions[0].id);
+    assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === clarificationActions[0].id), false);
+    assert.equal(getSection(db, "brs", "requirements").body.join(" "), beforeBody);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("explicit clarification answers remain project-scoped and implicit answers stay session-scoped", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const originalSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "Project-scoped clarification session",
+  });
+  const unrelatedDefaultSession = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "Unrelated same-project session",
+  });
+  const otherProject = createProject(db, "Other Project");
+  const otherProjectSession = createChatSession(db, {
+    documentId: `${otherProject.id}::brs`,
+    projectId: String(otherProject.id),
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "Other project session",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const clarificationActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "exec-summary",
+        },
+        prompt: "What information is missing before drafting this business section?",
+        sessionId: String(originalSession.id),
+      },
+      {
+        onAction: (action) => clarificationActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(clarificationActions.length, 1);
+
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "Use project budget visibility as the missing business evidence.",
+        sessionId: String(unrelatedDefaultSession.id),
+      },
+      {
+        onAction: () => undefined,
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(getProposedAction(db, clarificationActions[0].id).status, "pending");
+
+    await assert.rejects(
+      () =>
+        streamAssistantResponse(
+          db,
+          {
+            context: {
+              clarificationActionId: clarificationActions[0].id,
+              currentDocumentId: `${otherProject.id}::brs`,
+              currentRole: "Functional Analyst",
+              projectId: String(otherProject.id),
+              selectedSectionId: "requirements",
+            },
+            prompt: "Use other project evidence.",
+            sessionId: String(otherProjectSession.id),
+          },
+          {
+            onAction: () => undefined,
+            onDelta: () => undefined,
+            onDone: () => undefined,
+            onStep: () => undefined,
+          },
+        ),
+      /Clarification request was not found for this project/,
+    );
+    assert.equal(getProposedAction(db, clarificationActions[0].id).status, "pending");
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("business clarification answers synthesize a governed proposal instead of echoing the answer", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "Business clarification synthesis",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const clarificationActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "What information is missing before drafting this business section?",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => clarificationActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(clarificationActions.length, 1);
+    assert.equal(clarificationActions[0].type, "request_clarification");
+
+    const beforeBody = getSection(db, "brs", "requirements").body.join(" ");
+    const resumedActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          clarificationActionId: clarificationActions[0].id,
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "resource and project management is not visible.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => resumedActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(resumedActions.length, 1);
+    assert.notEqual(resumedActions[0].type, "request_clarification");
+    assert.equal(resumedActions[0].status, "pending");
+    assert.equal(resumedActions[0].payload.documentId, "brs");
+    assert.equal(resumedActions[0].payload.sectionId, "requirements");
+    assert.equal(resumedActions[0].payload.clarificationSource?.actionId, clarificationActions[0].id);
+    assert.equal(resumedActions[0].payload.clarificationSource?.answerText, "resource and project management is not visible.");
+
+    const proposedText = [
+      resumedActions[0].payload.assistantMessage,
+      ...(resumedActions[0].payload.documentDraft ?? []),
+    ].join("\n");
+    assert.match(proposedText, /used your clarification answer/i);
+    assert.match(proposedText, /visibility gap around resource and project management/i);
+    assert.match(proposedText, /measurable objectives|acceptance criteria/i);
+    assert.doesNotMatch(proposedText, /resource and project management is not visible\.:|I would suggest candidate/i);
+
+    const afterAnswer = getWorkbench(db, "default-project");
+    const answered = afterAnswer.governedActions.find((item) => item.id === clarificationActions[0].id);
+    assert.equal(answered?.status, "applied");
+    assert.equal(answered?.payload.clarification?.status, "answered");
+    assert.equal(answered?.payload.clarification?.resumedActionId, resumedActions[0].id);
+    assert.equal(afterAnswer.pendingActions.some((item) => item.id === clarificationActions[0].id), false);
+    assert.equal(afterAnswer.pendingActions.some((item) => item.id === resumedActions[0].id), true);
+    assert.equal(getSection(db, "brs", "requirements").body.join(" "), beforeBody);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("draft commands do not answer stale clarifications and use ready interview evidence", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "requirements",
+    stageKey: "business",
+    title: "BRS draft command",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const clarificationActions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "What information is missing before drafting this business section?",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => clarificationActions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+    assert.equal(clarificationActions.length, 1);
+    assert.equal(clarificationActions[0].type, "request_clarification");
+
+    upsertStageInterviewAnswer(db, {
+      answer: "The BRS is grounded in the Studio Sync source document and the delivery tracking problem.",
+      documentId: "brs",
+      fieldId: "brs.requirements.source",
+      projectId: "default-project",
+      sectionId: "requirements",
+      sessionId: String(session.id),
+      stageKey: "business",
+    });
+    upsertStageInterviewAnswer(db, {
+      answer: "The required outcome is a measurable, traceable BRS with scope, acceptance evidence, and BR identifiers.",
+      documentId: "brs",
+      fieldId: "brs.requirements.outcome",
+      projectId: "default-project",
+      sectionId: "requirements",
+      sessionId: String(session.id),
+      stageKey: "business",
+    });
+
+    const actions: ProposedAction[] = [];
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "requirements",
+        },
+        prompt: "please do generate the full BRS",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    assert.equal(actions.length, 1);
+    assert.notEqual(actions[0].type, "request_clarification");
+    assert.equal(actions[0].payload.documentId, "brs");
+    assert.equal(actions[0].payload.sectionId, "requirements");
+    assert.equal(actions[0].payload.interviewSource?.answeredFieldIds.length, 2);
+
+    const staleClarification = getProposedAction(db, clarificationActions[0].id);
+    assert.equal(staleClarification.status, "rejected");
+    assert.equal(staleClarification.payload.clarification?.status, "waiting_for_answer");
+    assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === staleClarification.id), false);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
 test("structured assistant answers parse with zod, clamp confidence, and self-check tool validates drafts", () => {
   const format = assistantAnswerResponseFormat() as {
     format: { name: string; schema: Record<string, unknown>; strict: boolean; type: string };
@@ -1905,15 +3358,33 @@ test("structured assistant answers parse with zod, clamp confidence, and self-ch
     JSON.stringify({
       assistantMessage: "Grounded summary prepared.",
       bddDrafts: [],
+      clarifyingQuestions: [],
       citations: ["TOGAF Standard"],
       confidence: 3.2,
       documentDraft: ["The initiative improves digital self-service."],
+      requiresAnswerBeforeProposal: false,
       visualDrafts: [],
     }),
   );
   assert.ok(parsed, "valid structured answer parses");
   assert.equal(parsed?.confidence, 1, "confidence clamps into [0, 1]");
   assert.deepEqual(parsed?.citations, ["TOGAF Standard"]);
+
+  const clarification = parseAssistantAnswer(
+    JSON.stringify({
+      assistantMessage: "I need the source requirement before drafting.",
+      bddDrafts: [],
+      clarifyingQuestions: ["Which BR-ID should the architecture decision trace to?"],
+      citations: [],
+      confidence: 0.4,
+      documentDraft: [],
+      requiresAnswerBeforeProposal: true,
+      visualDrafts: [],
+    }),
+  );
+  assert.ok(clarification);
+  assert.equal(isBlockingClarificationAnswer(clarification!), true);
+  assert.equal(isAdviceOnlyAnswer(clarification!), false);
 
   assert.equal(parseAssistantAnswer("not json at all"), undefined);
   assert.equal(
@@ -2282,17 +3753,21 @@ test("parseAssistantAnswer survives concatenated JSON objects and keeps the rich
   const thinking = JSON.stringify({
     assistantMessage: "I will validate the draft before returning.",
     bddDrafts: [],
+    clarifyingQuestions: [],
     citations: [],
     confidence: 0.7,
     documentDraft: ["", ""],
+    requiresAnswerBeforeProposal: false,
     visualDrafts: [],
   });
   const real = JSON.stringify({
     assistantMessage: "Architecture context drafted.",
     bddDrafts: [],
+    clarifyingQuestions: [],
     citations: ["TOGAF Standard"],
     confidence: 0.86,
     documentDraft: ["The service sits behind the MTN API gateway and fronts DAAS."],
+    requiresAnswerBeforeProposal: false,
     visualDrafts: [],
   });
 
@@ -2448,6 +3923,180 @@ test("new projects start with an empty QA workbench; demo seeds stay in the defa
   fs.rmSync(dbPath, { force: true });
 });
 
+test("clearProjectStageContent clears downstream stages and preserves standards", () => {
+  const db = tempDb();
+  const project = createProject(db, "Resettable Delivery Project");
+  const projectId = String(project.id);
+  const workbench = getWorkbench(db, projectId);
+  const standards = workbench.documents.find((document) => document.stageKey === "standards")!;
+  const brs = workbench.documents.find((document) => logicalArtifactId(document.id) === "brs")!;
+  const hla = workbench.documents.find((document) => logicalArtifactId(document.id) === "hla-pack")!;
+  const qa = workbench.documents.find((document) => logicalArtifactId(document.id) === "qa-assurance")!;
+  const standardsBody = getSection(db, standards.id, standards.sections[0].id).body;
+
+  patchSection(db, brs.id, brs.sections[0].id, ["Business content to clear."], "Functional Analyst");
+  setSectionStatus(db, brs.id, brs.sections[0].id, "Approved", "Business Owner");
+  setSectionSyncMetadata(db, brs.id, brs.sections[0].id, {
+    remoteUrl: "https://dev.azure.com/example/wiki/brs",
+    syncStatus: "posted",
+  });
+  patchSection(db, hla.id, hla.sections[0].id, ["Architecture content to clear."], "Architect");
+  createSectionVisual(db, {
+    documentId: hla.id,
+    kind: "plantuml",
+    sectionId: hla.sections[0].id,
+    sourceText: "@startuml\nA -> B: clear me\n@enduml",
+    title: "Clearable diagram",
+  });
+  patchSection(db, qa.id, qa.sections[0].id, ["QA content to clear."], "QA Lead");
+  createQaTestCase(db, projectId, {
+    expectedResult: "Clearable test case is removed.",
+    priority: "High",
+    requirementId: "FR-CLEAR",
+    title: "Clearable QA test case",
+  });
+  const uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-clear-upload-"));
+  const uploadPath = path.join(uploadDir, "clearable-brs.txt");
+  fs.writeFileSync(uploadPath, "BRS source content to clear.");
+  createUploadRecord(db, {
+    localPath: uploadPath,
+    mimeType: "text/plain",
+    originalName: "clearable-brs.txt",
+    projectId,
+    size: 28,
+  });
+  upsertApiContractState(db, {
+    data: { name: "Clearable API", path: "/clear" },
+    id: `${projectId}:clearable-api`,
+    parityStatus: "matched",
+    projectId,
+  });
+  upsertAdoRemoteRefs(db, projectId, {
+    project: {
+      adoId: "ado-project-reset",
+      kind: "project",
+      localId: projectId,
+      localType: "project",
+      name: "Resettable Delivery Project",
+      status: "synced",
+      webUrl: "https://dev.azure.com/example/Resettable",
+    },
+    workItems: [
+      {
+        adoId: "ado-work-item-reset",
+        kind: "work_item",
+        localId: brs.sections[0].id,
+        localType: "document_section",
+        name: "Clearable BRS work item",
+        webUrl: "https://dev.azure.com/example/_workitems/edit/100",
+      },
+    ],
+  });
+  insertMonitorFinding(
+    db,
+    {
+      firstSeenAt: new Date().toISOString(),
+      key: `${projectId}:business:clearable-gap`,
+      lastSeenAt: new Date().toISOString(),
+      projectId,
+      severity: "warning",
+      stageKey: "business",
+      status: "open",
+      title: "Clearable downstream monitor finding",
+      type: "readiness",
+    },
+    new Date().toISOString(),
+  );
+  const session = createChatSession(db, {
+    documentId: brs.id,
+    projectId,
+    sectionId: brs.sections[0].id,
+    stageKey: "business",
+    title: "Clearable proposal",
+  });
+  const action = insertProposedAction(db, {
+    payload: {
+      documentId: brs.id,
+      documentReady: true,
+      sectionId: brs.sections[0].id,
+      sectionTitle: brs.sections[0].title,
+      body: ["Stale downstream proposal."],
+    },
+    projectId,
+    rationale: "Stale proposal should not survive clear.",
+    sessionId: String(session.id),
+    title: "Stale BRS proposal",
+    type: "replace_section_body",
+  });
+  const agentRun = createAgentRun(db, {
+    agentKind: "stage_specialist",
+    agentRole: "business_specialist",
+    projectId,
+    prompt: "Clearable business run",
+    sessionId: String(session.id),
+    skillId: "business_requirements_elicitation",
+    stageKey: "business",
+  });
+  recordAgentStep(db, agentRun.id, { kind: "tool", label: "Clearable step", name: "read_section", status: "ok" });
+
+  const result = clearProjectStageContent(db, projectId, { actorRole: "Delivery Lead" });
+  assert.equal(result.cleared, true);
+  assert.ok(result.sectionsCleared > 0);
+  assert.equal(result.pendingActionsCleared, 1);
+  assert.equal(result.governedActionsCleared, 1);
+  assert.equal(result.apiContractsCleared, 1);
+  assert.ok(result.qaArtifactsCleared > 0);
+  assert.equal(result.visualsCleared, 1);
+  assert.equal(result.uploadsCleared, 1);
+  assert.equal(result.monitorFindingsCleared, 1);
+  assert.equal(result.agentRunsCleared, 1);
+  assert.equal(result.chatSessionsCleared, 1);
+  assert.equal(result.adoRemoteRefsCleared, 1);
+
+  const after = getWorkbench(db, projectId);
+  for (const document of after.documents.filter((item) => item.stageKey === "business" || item.stageKey === "hla" || item.stageKey === "quality")) {
+    assert.deepEqual(document.comments, [], `${document.id} comments cleared`);
+    assert.deepEqual(document.traceability, [], `${document.id} traceability cleared`);
+    for (const section of document.sections) {
+      assert.deepEqual(section.body, [], `${document.id}:${section.id} body cleared`);
+      assert.equal(section.status, "Draft", `${document.id}:${section.id} status reset`);
+      assert.equal(section.visuals.length, 0, `${document.id}:${section.id} visuals cleared`);
+      assert.equal(section.sync?.syncStatus, "not posted", `${document.id}:${section.id} sync reset`);
+    }
+  }
+  assert.deepEqual(getSection(db, standards.id, standards.sections[0].id).body, standardsBody);
+  assert.equal(getQaWorkbench(db, projectId).testCases.length, 0);
+  assert.equal(
+    (db.prepare("select count(*) as count from api_contracts where project_id = ?").get(projectId) as { count: number }).count,
+    0,
+  );
+  assert.equal(
+    (db.prepare("select count(*) as count from traceability_links where project_id = ?").get(projectId) as { count: number }).count,
+    0,
+  );
+  assert.equal(
+    (db.prepare("select count(*) as count from uploads where project_id = ?").get(projectId) as { count: number }).count,
+    0,
+  );
+  assert.equal(fs.existsSync(uploadPath), false);
+  assert.equal(listMonitorFindings(db, projectId).length, 0);
+  assert.deepEqual(
+    listAdoRemoteRefs(db, projectId).map((ref) => ref.kind),
+    ["project"],
+  );
+  assert.equal(after.governedActions.some((governedAction) => governedAction.id === action.id), false);
+  assert.throws(() => getProposedAction(db, action.id));
+  assert.equal(listAgentRuns(db, projectId).some((run) => run.id === agentRun.id), false);
+  assert.equal(
+    listSectionVersions(db, projectId).some((version) => version.body.includes("Business content to clear.")),
+    false,
+  );
+  assert.ok(listAuditEvents(db, projectId).some((event) => event.action === "project.stage_content.cleared"));
+
+  closeDatabase(db);
+  fs.rmSync(uploadDir, { force: true, recursive: true });
+});
+
 test("deleteProject cascades all project data and protects reserved scopes", () => {
   const db = tempDb();
   const project = createProject(db, "Disposable Project");
@@ -2480,9 +4129,11 @@ test("advice-only structured answers are detected so no proposal is created", ()
   const advice = {
     assistantMessage: "Two critical gaps: objectives lack targets; requirements need BR-IDs.",
     bddDrafts: [],
+    clarifyingQuestions: [],
     citations: ["Business Requirements Specification"],
     confidence: 0.9,
     documentDraft: [],
+    requiresAnswerBeforeProposal: false,
     visualDrafts: [],
   };
   const parsedAdvice = parseAssistantAnswer(JSON.stringify(advice));
@@ -2555,6 +4206,73 @@ test("agent runs persist tool steps in order and expose them via listAgentRuns",
   );
   assert.equal(stored?.steps[1].detail, '"eTOM"');
   assert.equal(stored?.steps[2].status, "error");
+
+  closeDatabase(db);
+});
+
+test("agent runs preserve supervisor and child specialist metadata", () => {
+  const db = tempDb();
+  const projectId = getDefaultProjectId(db);
+  const context = buildChatContext(db, {
+    activeStage: "quality",
+    currentDocumentId: "qa-assurance",
+    projectId,
+    selectedSectionId: "test-cases",
+  });
+  const routing = selectStageAgentRouting("Create BDD test cases for failed bundle purchase evidence", context);
+
+  const supervisor = createAgentRun(db, {
+    agentKind: "supervisor",
+    agentRole: "supervisor",
+    handoffReason: routing.handoffReason,
+    projectId,
+    prompt: "Create BDD test cases",
+    routingDecision: routing,
+    sessionId: "session-supervisor",
+    skillId: "supervisor-router",
+    stageKey: routing.stageKey,
+  });
+  recordAgentStep(db, supervisor.id, {
+    detail: JSON.stringify({ skillId: routing.skillId }),
+    kind: "routing",
+    label: "Routing to qa_specialist",
+    name: "supervisor.route",
+    status: "ok",
+  });
+  const child = createAgentRun(db, {
+    agentKind: "stage_specialist",
+    agentRole: routing.agentRole,
+    handoffReason: routing.handoffReason,
+    parentRunId: supervisor.id,
+    projectId,
+    prompt: "Create BDD test cases",
+    routingDecision: routing,
+    sessionId: "session-supervisor",
+    skillId: routing.skillId,
+    stageKey: routing.stageKey,
+  });
+  recordAgentStep(db, child.id, {
+    kind: "tool",
+    label: "Reviewing QA state",
+    name: "read_qa_summary",
+    status: "ok",
+  });
+  completeAgentRun(db, child.id, { messageId: "message-child", source: "fallback", status: "fallback" });
+  completeAgentRun(db, supervisor.id, { messageId: "message-child", source: "supervisor", status: "completed" });
+
+  const runs = listAgentRuns(db, projectId, 10);
+  const storedSupervisor = runs.find((run) => run.id === supervisor.id);
+  const storedChild = runs.find((run) => run.id === child.id);
+  assert.equal(storedSupervisor?.agentKind, "supervisor");
+  assert.equal(storedSupervisor?.agentRole, "supervisor");
+  assert.equal(storedSupervisor?.skillId, "supervisor-router");
+  assert.equal(storedSupervisor?.routingDecision?.skillId, "stage-skill-quality-engineering");
+  assert.equal(storedChild?.agentKind, "stage_specialist");
+  assert.equal(storedChild?.agentRole, "qa_specialist");
+  assert.equal(storedChild?.parentRunId, supervisor.id);
+  assert.equal(storedChild?.stageKey, "quality");
+  assert.equal(storedChild?.skillId, "stage-skill-quality-engineering");
+  assert.equal(storedChild?.steps[0]?.name, "read_qa_summary");
 
   closeDatabase(db);
 });

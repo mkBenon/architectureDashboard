@@ -18,9 +18,11 @@ export const AssistantAnswerSchema = z.object({
       when: z.string(),
     }),
   ),
+  clarifyingQuestions: z.array(z.string()),
   citations: z.array(z.string()),
   confidence: z.number(),
   documentDraft: z.array(z.string()),
+  requiresAnswerBeforeProposal: z.boolean(),
   visualDrafts: z.array(
     z.object({
       altText: z.string(),
@@ -131,10 +133,15 @@ function extractTopLevelJsonObjects(text: string): string[] {
 // the assistant message stands alone and no proposal should be created.
 export function isAdviceOnlyAnswer(answer: AssistantAnswer) {
   return (
+    !isBlockingClarificationAnswer(answer) &&
     !answer.documentDraft.some((paragraph) => paragraph.trim()) &&
     answer.bddDrafts.length === 0 &&
     answer.visualDrafts.length === 0
   );
+}
+
+export function isBlockingClarificationAnswer(answer: AssistantAnswer) {
+  return answer.requiresAnswerBeforeProposal && answer.clarifyingQuestions.some((question) => question.trim());
 }
 
 export function clampConfidence(value: number) {

@@ -1,21 +1,33 @@
 import OpenAI from "openai";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop, type AgentToolEvent } from "./agent/loop.js";
-import { clampConfidence, isAdviceOnlyAnswer, parseAssistantAnswer } from "./agent/schema.js";
+import { clampConfidence, isAdviceOnlyAnswer, isBlockingClarificationAnswer, parseAssistantAnswer } from "./agent/schema.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
+import { applyStageAgentRouting, selectStageAgentRouting, stageAgentSourceMetadata } from "./agent/supervisor.js";
+import { evaluateSkillProposalType, formatStageSkillForPrompt } from "./agent/stage-skills.js";
 import { DEFAULT_OPCO } from "./types.js";
 import {
   buildChatContext,
   completeAgentRun,
   createAgentRun,
+  findPendingClarificationAction,
   GLOBAL_STANDARDS_SCOPE_ID,
   getChatSession,
   getProject,
+  getProposedAction,
+  getStageInterviewProgress,
   getUpload,
+  HttpError,
   insertChatMessage,
   insertProposedAction,
+  listUploads,
+  logicalArtifactId,
   listReferenceMaterials,
+  markClarificationAnswered,
   recordAgentStep,
+  rejectProposedAction,
+  updateUploadTextExtraction,
+  upsertStageInterviewAnswer,
   type WorkbenchDb,
 } from "./db.js";
 import fs from "node:fs/promises";
@@ -25,6 +37,8 @@ import {
 } from "./document-readiness.js";
 import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, SectionStatus, SectionVisualDraft } from "./types.js";
 import { extractBmadSourceFromPrompt, stripBmadPromptMetadata } from "../src/bmadCatalog.js";
+import { buildInterviewProposalPrompt } from "./stage-interview.js";
+import { extractTextFromUploadFileSync } from "./document-text.js";
 
 export type AssistantSource = "model" | "fallback";
 
@@ -64,15 +78,192 @@ export async function streamAssistantResponse(
     projectId,
   });
 
-  insertChatMessage(db, {
+  const userMessage = insertChatMessage(db, {
     attachments: context.attachedUploadIds ?? [],
     role: "user",
     sessionId,
     text: prompt,
   });
 
-  const promptScopedContext = retargetChatContextForPrompt(db, prompt, chatContext);
-  const run = createAgentRun(db, { projectId, prompt, sessionId });
+  let promptScopedContext = withAttachedDocumentEvidence(db, retargetChatContextForPrompt(db, prompt, chatContext), prompt);
+  const allowImplicitClarificationAnswer = !context.clarificationActionId && isLikelyClarificationAnswer(prompt);
+  const pendingClarification = context.clarificationActionId
+    ? findExplicitPendingClarificationAction(db, context.clarificationActionId, { projectId, sessionId })
+    : allowImplicitClarificationAnswer
+      ? findPendingClarificationAction(db, {
+          documentId: promptScopedContext.currentDocumentId,
+          projectId,
+          sectionId: promptScopedContext.selectedSectionId,
+          sessionId,
+          stageKey: promptScopedContext.activeStage,
+        })
+      : undefined;
+  if (pendingClarification) {
+    promptScopedContext = withAttachedDocumentEvidence(
+      db,
+      buildChatContext(db, {
+        ...chatContext,
+        activeStage: pendingClarification.payload.agentSource?.stageKey ?? promptScopedContext.activeStage,
+        currentDocumentId:
+          pendingClarification.payload.documentId ??
+          pendingClarification.payload.targetDocumentId ??
+          promptScopedContext.currentDocumentId,
+        projectId,
+        selectedSectionId:
+          pendingClarification.payload.sectionId ??
+          pendingClarification.payload.targetSectionId ??
+          promptScopedContext.selectedSectionId,
+      }),
+      prompt,
+    );
+  }
+  let generationPrompt = pendingClarification
+    ? buildClarificationAnswerPrompt(pendingClarification, prompt, promptScopedContext)
+    : prompt;
+  let interviewSource: ProposedActionPayload["interviewSource"] | undefined;
+
+  if (!pendingClarification && promptScopedContext.interviewMode !== false) {
+    const progress = getStageInterviewProgress(db, projectId, {
+      documentId: promptScopedContext.currentDocumentId,
+      sectionId: promptScopedContext.selectedSectionId,
+    });
+    if ((progress?.effectiveReady ?? progress?.ready) && isDraftCommandPrompt(prompt)) {
+      promptScopedContext = {
+        ...promptScopedContext,
+        interviewProgress: progress,
+        summary: {
+          ...(promptScopedContext.summary ?? {}),
+          interviewProgress: progress,
+        },
+      };
+      generationPrompt = buildInterviewProposalPrompt(
+        progress,
+        String(promptScopedContext.summary?.sectionTitle ?? "the selected section"),
+      );
+      interviewSource = buildInterviewSource(progress);
+    } else if ((progress?.effectiveNextMissingField ?? progress?.nextMissingField) && isLikelyInterviewAnswer(prompt)) {
+      const interviewCapture = buildInterviewCaptureAnswers(db, prompt, promptScopedContext, progress);
+      for (const answer of interviewCapture.answers) {
+        upsertStageInterviewAnswer(db, {
+          actorRole: chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
+          answer: answer.answer,
+          documentId: progress.documentId,
+          fieldId: "fieldId" in answer ? answer.fieldId : undefined,
+          messageId: userMessage.id,
+          projectId,
+          sectionId: progress.sectionId,
+          sessionId,
+          stageKey: progress.stageKey,
+        });
+      }
+      const updatedProgress = getStageInterviewProgress(db, projectId, {
+        documentId: progress.documentId,
+        sectionId: progress.sectionId,
+      });
+      const updatedNextField = updatedProgress?.effectiveNextMissingField ?? updatedProgress?.nextMissingField;
+      if (updatedProgress && !(updatedProgress.effectiveReady ?? updatedProgress.ready) && updatedNextField) {
+        const assistantText = buildInterviewQuestionMessage(updatedProgress, {
+          capturedFromAttachments: interviewCapture.capturedFromAttachments,
+        });
+        await streamText(assistantText, callbacks.onDelta);
+        const assistantMessage = insertChatMessage(db, {
+          role: "assistant",
+          sessionId,
+          text: assistantText,
+        });
+        callbacks.onStep({
+          detail: JSON.stringify({
+            answeredRequiredCount:
+              updatedProgress.effectiveAnsweredRequiredCount ?? updatedProgress.answeredRequiredCount,
+            capturedFromAttachments: interviewCapture.capturedFromAttachments,
+            documentId: updatedProgress.documentId,
+            nextFieldId: updatedNextField.fieldId,
+            reusedAnswerIds: updatedProgress.reusedAnswers?.map((answer) => answer.id) ?? [],
+            sectionId: updatedProgress.sectionId,
+          }),
+          label: "Captured interview answer",
+          name: "stage_interview.capture",
+          ordinal: 1,
+          status: "ok",
+        });
+        callbacks.onDone({ messageId: assistantMessage.id, source: "fallback", text: assistantText });
+        return;
+      }
+      if (updatedProgress?.effectiveReady ?? updatedProgress?.ready) {
+        promptScopedContext = {
+          ...promptScopedContext,
+          interviewProgress: updatedProgress,
+          summary: {
+            ...(promptScopedContext.summary ?? {}),
+            interviewProgress: updatedProgress,
+          },
+        };
+        generationPrompt = buildInterviewProposalPrompt(
+          updatedProgress,
+          String(promptScopedContext.summary?.sectionTitle ?? "the selected section"),
+        );
+        interviewSource = buildInterviewSource(updatedProgress);
+      }
+    }
+  }
+
+  const clarificationContext = pendingClarification?.payload.clarification
+    ? {
+        ...promptScopedContext,
+        clarificationAnswer: {
+          actionId: pendingClarification.id,
+          answer: prompt,
+          originalPrompt: pendingClarification.payload.clarification.originalPrompt,
+          questions: pendingClarification.payload.clarification.questions,
+          requiredEvidence: pendingClarification.payload.clarification.requiredEvidence,
+        },
+      }
+    : promptScopedContext;
+  const routing = selectStageAgentRouting(generationPrompt, clarificationContext);
+  const specialistContext = applyStageAgentRouting(clarificationContext, routing);
+  const supervisorRun = createAgentRun(db, {
+    agentKind: "supervisor",
+    agentRole: "supervisor",
+    handoffReason: routing.handoffReason,
+    projectId,
+    prompt: generationPrompt,
+    routingDecision: routing,
+    sessionId,
+    skillId: "supervisor-router",
+    stageKey: routing.stageKey,
+  });
+  const routeStep = recordAgentStep(db, supervisorRun.id, {
+    detail: JSON.stringify({
+      agentRole: routing.agentRole,
+      confidence: routing.confidence,
+      matchedSignals: routing.matchedSignals,
+      skillId: routing.skillId,
+      stageKey: routing.stageKey,
+    }),
+    kind: "routing",
+    label: `Routing to ${routing.agentRole}`,
+    name: "supervisor.route",
+    status: "ok",
+  });
+  callbacks.onStep({
+    detail: routeStep.detail,
+    label: routeStep.label,
+    name: routeStep.name,
+    ordinal: routeStep.ordinal,
+    status: routeStep.status,
+  });
+  const run = createAgentRun(db, {
+    agentKind: "stage_specialist",
+    agentRole: routing.agentRole,
+    handoffReason: routing.handoffReason,
+    parentRunId: supervisorRun.id,
+    projectId,
+    prompt: generationPrompt,
+    routingDecision: routing,
+    sessionId,
+    skillId: routing.skillId,
+    stageKey: routing.stageKey,
+  });
   const onStep = (event: AgentToolEvent) => {
     const recorded = recordAgentStep(db, run.id, {
       detail: event.detail,
@@ -91,8 +282,8 @@ export async function streamAssistantResponse(
   };
   const { action: actionDraft, source, text } = await streamAssistantGeneration(
     db,
-    prompt,
-    promptScopedContext,
+    generationPrompt,
+    specialistContext,
     callbacks.onDelta,
     onStep,
   );
@@ -106,24 +297,87 @@ export async function streamAssistantResponse(
     source,
     status: source === "model" ? "completed" : "fallback",
   });
+  completeAgentRun(db, supervisorRun.id, {
+    messageId: assistantMessage.id,
+    source: "supervisor",
+    status: "completed",
+  });
+  let createdAction: ProposedAction | undefined;
   if (actionDraft) {
+    const governedActionDraft = interviewSource
+      ? {
+          ...actionDraft,
+          payload: {
+            ...actionDraft.payload,
+            interviewSource,
+          },
+        }
+      : actionDraft;
     const action = insertProposedAction(db, {
       messageId: assistantMessage.id,
-      payload: actionDraft.payload,
+      payload: governedActionDraft.payload,
       projectId,
-      rationale: actionDraft.rationale,
+      rationale: governedActionDraft.rationale,
       sessionId,
-      title: actionDraft.title,
-      type: actionDraft.type,
+      title: governedActionDraft.title,
+      type: governedActionDraft.type,
     });
     const autoApplied = maybeAutoApplyAgentAction(
       db,
       action,
       chatContext.currentRole ?? chatContext.role,
     );
-    callbacks.onAction(autoApplied ? autoApplied.action : action);
+    createdAction = autoApplied ? autoApplied.action : action;
+    callbacks.onAction(createdAction);
+  }
+  if (createdAction && createdAction.type !== "request_clarification" && !pendingClarification) {
+    const staleClarification = findPendingClarificationAction(db, {
+      documentId: createdAction.payload.documentId ?? createdAction.payload.targetDocumentId ?? promptScopedContext.currentDocumentId,
+      projectId,
+      sectionId: createdAction.payload.sectionId ?? createdAction.payload.targetSectionId ?? promptScopedContext.selectedSectionId,
+      sessionId,
+      stageKey: promptScopedContext.activeStage,
+    });
+    if (staleClarification) {
+      rejectProposedAction(
+        db,
+        staleClarification.id,
+        chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
+      );
+    }
+  }
+  if (pendingClarification) {
+    markClarificationAnswered(db, pendingClarification.id, {
+      actorRole: chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
+      answerMessageId: userMessage.id,
+      answerText: prompt,
+      resumedActionId: createdAction?.id,
+    });
   }
   callbacks.onDone({ messageId: assistantMessage.id, source, text });
+}
+
+function findExplicitPendingClarificationAction(
+  db: WorkbenchDb,
+  actionId: string,
+  {
+    projectId,
+  }: {
+    projectId: string;
+    sessionId: string;
+  },
+) {
+  const action = getProposedAction(db, actionId);
+  if (action.type !== "request_clarification" || !action.payload.clarification) {
+    throw new HttpError(400, "Action is not a clarification request.");
+  }
+  if (action.status !== "pending") {
+    throw new HttpError(409, "Clarification request is no longer pending.");
+  }
+  if (String(action.projectId ?? "") !== projectId) {
+    throw new HttpError(404, "Clarification request was not found for this project.");
+  }
+  return action;
 }
 
 async function streamAssistantGeneration(
@@ -142,8 +396,9 @@ async function streamAssistantGeneration(
   const sourceMetadata = buildSourceMetadata(db, context, { includeBmad: hasBmadSource });
 
   if (!process.env.OPENAI_API_KEY) {
-    await streamText(fallback.text, onDelta);
-    return { action: fallback.action, source: "fallback", text: fallback.text };
+    const guarded = applySkillProposalTypeGuard(fallback, context);
+    await streamText(guarded.text, onDelta);
+    return { action: guarded.action, source: "fallback", text: guarded.text };
   }
 
   try {
@@ -157,6 +412,7 @@ async function streamAssistantGeneration(
     const { outputText } = await runAgentLoop(
       db,
       {
+        allowedToolNames: context.agentSkill?.allowedTools,
         client,
         context,
         imageInputs,
@@ -174,13 +430,39 @@ async function streamAssistantGeneration(
       },
     );
 
-    const result = finalizeModelResult((outputText || fallback.text).trim(), fallback, sourceMetadata, context);
-    return { action: result.action, source: "model", text: result.text };
+    const result = finalizeModelResult((outputText || fallback.text).trim(), fallback, sourceMetadata, context, prompt);
+    const guarded = applySkillProposalTypeGuard(result, context);
+    if (guarded.text !== result.text) {
+      onDelta(guarded.text.slice(result.text.length));
+    }
+    return { action: guarded.action, source: "model", text: guarded.text };
   } catch (error) {
     console.error("Assistant agent loop failed; using deterministic fallback.", error);
-    await streamText(fallback.text, onDelta);
-    return { action: fallback.action, source: "fallback", text: fallback.text };
+    const guarded = applySkillProposalTypeGuard(fallback, context);
+    await streamText(guarded.text, onDelta);
+    return { action: guarded.action, source: "fallback", text: guarded.text };
   }
+}
+
+// Downgrades an out-of-charter proposal to an advice-only answer. The routed
+// stage specialist may only create the proposal types its skill allows; every
+// other draft stays visible as chat text but never becomes a pending action.
+function applySkillProposalTypeGuard(
+  result: { action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">; text: string },
+  context: ChatContext,
+): { action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">; text: string } {
+  if (!result.action || !context.agentSkill) {
+    return result;
+  }
+  const guard = evaluateSkillProposalType(context.agentSkill, result.action.type);
+  if (guard.allowed) {
+    return result;
+  }
+  return {
+    text:
+      `${result.text}\n\nGovernance note: ${guard.reason} ` +
+      "This answer is shared as advice only — no pending action was created.",
+  };
 }
 
 export async function generateAssistantText(
@@ -191,15 +473,17 @@ export async function generateAssistantText(
   action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   text: string;
 }> {
+  const routing = context.agentRouting ?? selectStageAgentRouting(prompt, context);
+  const routedContext = context.agentSkill ? context : applyStageAgentRouting(context, routing);
   const hasBmadSource = Boolean(extractBmadSourceFromPrompt(prompt));
-  const fallback = withBmadSource(buildDeterministicAssistantResult(prompt, context, db), prompt, context);
-  const sourceMetadata = buildSourceMetadata(db, context, { includeBmad: hasBmadSource });
+  const fallback = withBmadSource(buildDeterministicAssistantResult(prompt, routedContext, db), prompt, routedContext);
+  const sourceMetadata = buildSourceMetadata(db, routedContext, { includeBmad: hasBmadSource });
 
   if (!process.env.OPENAI_API_KEY) {
     return fallback;
   }
 
-  const vectorStoreIds = collectVectorStoreIds(db, context.projectId);
+  const vectorStoreIds = collectVectorStoreIds(db, routedContext.projectId);
   const client = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
     maxRetries: 0,
@@ -213,7 +497,7 @@ export async function generateAssistantText(
         {
           content: [
             {
-              text: buildSystemPrompt(context),
+              text: buildSystemPrompt(routedContext),
               type: "input_text",
             },
           ],
@@ -225,7 +509,7 @@ export async function generateAssistantText(
               text: prompt,
               type: "input_text",
             },
-            ...(await buildAttachedImageInputs(db, context)),
+            ...(await buildAttachedImageInputs(db, routedContext)),
           ],
           role: "user",
         },
@@ -245,7 +529,7 @@ export async function generateAssistantText(
       "output_text" in response && typeof response.output_text === "string"
         ? response.output_text
         : fallback.text;
-    const result = finalizeModelResult(outputText, fallback, sourceMetadata, context);
+    const result = finalizeModelResult(outputText, fallback, sourceMetadata, routedContext, prompt);
     // Callers of this non-streaming path (webhook comment triage) require a
     // drafted proposal; substitute the deterministic draft for advice-only answers.
     if (!result.action) {
@@ -283,16 +567,39 @@ function finalizeModelResult(
   fallback: ReturnType<typeof buildDeterministicAssistantResult>,
   sourceMetadata: ReturnType<typeof buildSourceMetadata>,
   context: ChatContext,
+  prompt: string,
 ): {
   action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   text: string;
 } {
   const structured = parseAssistantAnswer(outputText);
 
+  if (structured && isBlockingClarificationAnswer(structured)) {
+    if (context.clarificationAnswer && !isInsufficientClarificationAnswer(context.clarificationAnswer.answer)) {
+      return { action: fallback.action, text: fallback.text };
+    }
+    const clarifyingQuestions = normalizeClarificationQuestionsForContext(structured.clarifyingQuestions, context);
+    if (!clarifyingQuestions.length && (context.interviewProgress?.effectiveReady ?? context.interviewProgress?.ready)) {
+      return { action: fallback.action, text: fallback.text };
+    }
+    return buildClarificationResult({
+      bmadSource: fallback.action.payload.bmadSource,
+      blocking: true,
+      context,
+      originalPrompt: context.clarificationAnswer?.originalPrompt ?? fallback.action.payload.clarification?.originalPrompt ?? prompt,
+      questions: clarifyingQuestions,
+      sourceMetadata,
+      text: structured.assistantMessage.trim(),
+    });
+  }
+
   // Advice/coaching turns (reviews, questions, assessments) carry their whole
   // answer in assistantMessage. No proposal is created — guidance is not
   // document content and must never be appliable.
   if (structured && isAdviceOnlyAnswer(structured)) {
+    if (context.clarificationAnswer) {
+      return { action: fallback.action, text: fallback.text };
+    }
     return { text: structured.assistantMessage.trim() || fallback.text };
   }
 
@@ -305,10 +612,12 @@ function finalizeModelResult(
       }
     : parseModelDraftOutput(outputText.trim());
   const assistantMessage =
-    parsedOutput.assistantMessage ||
-    outputText.trim() ||
-    fallback.action.payload.assistantMessage ||
-    fallback.text;
+    context.clarificationAnswer && (parsedOutput.documentDraft.length || fallback.action.payload.documentDraft?.length)
+      ? buildClarificationResumeAssistantMessage(context)
+      : parsedOutput.assistantMessage ||
+        outputText.trim() ||
+        fallback.action.payload.assistantMessage ||
+        fallback.text;
   const fallbackDraft = getFallbackDraftText(fallback);
   const visualDrafts = normalizeVisualDrafts(
     parsedOutput.visualDrafts.length ? parsedOutput.visualDrafts : fallback.action.payload.visualDrafts ?? [],
@@ -343,6 +652,7 @@ function finalizeModelResult(
   const payload: ProposedActionPayload = {
     ...fallback.action.payload,
     assistantMessage,
+    ...(context.clarificationAnswer ? { clarificationSource: buildClarificationSource(context) } : {}),
     documentDraft,
     documentReady: documentDraft.length ? readiness.documentReady : true,
     documentReadyBlockers: documentDraft.length ? readiness.documentReadyBlockers : [],
@@ -396,6 +706,188 @@ function finalizeModelResult(
   };
 }
 
+function buildClarificationResult({
+  blocking,
+  bmadSource,
+  context,
+  originalPrompt,
+  questions,
+  requiredEvidence,
+  sourceMetadata,
+  text,
+}: {
+  blocking: boolean;
+  bmadSource?: ProposedActionPayload["bmadSource"];
+  context: ChatContext;
+  originalPrompt: string;
+  questions: string[];
+  requiredEvidence?: string[];
+  sourceMetadata: ReturnType<typeof buildSourceMetadata>;
+  text?: string;
+}): {
+  action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  text: string;
+} {
+  const normalizedQuestions = normalizeClarificationQuestionsForContext(questions, context).slice(0, 5);
+  const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
+  const evidence = uniqueStrings(requiredEvidence ?? context.agentSkill?.requiredEvidence ?? []).slice(0, 5);
+  const assistantMessage =
+    text?.trim() ||
+    [
+      `I need a few details before I can create a governed proposal for ${sectionTitle}.`,
+      ...normalizedQuestions.map((question) => `- ${question}`),
+    ].join("\n");
+
+  const payload: ProposedActionPayload = {
+    ...sourceMetadata,
+    assistantMessage,
+    bmadSource,
+    clarification: {
+      blocking,
+      originalPrompt,
+      questions: normalizedQuestions,
+      requiredEvidence: evidence,
+      status: "waiting_for_answer",
+    },
+    documentId: context.currentDocumentId,
+    documentReady: true,
+    documentReadyBlockers: [],
+    sectionId: context.selectedSectionId,
+    sectionTitle,
+    targetDocumentId: context.currentDocumentId,
+    targetSectionId: context.selectedSectionId,
+  };
+  if (payload.bmadSource) {
+    payload.citations = uniqueStrings([...(payload.citations ?? []), "BMad Method"]);
+  }
+  payload.policy = evaluateAgentActionPolicy({
+    actionType: "request_clarification",
+    autonomyLevel: getAutonomyLevel(),
+    bmadSource: Boolean(payload.bmadSource),
+    confidence: payload.confidence,
+    sectionStatus: typeof context.summary?.sectionStatus === "string"
+      ? (context.summary.sectionStatus as SectionStatus)
+      : undefined,
+    sectionTitle,
+  });
+
+  return {
+    action: {
+      payload,
+      rationale: blocking
+        ? "Answer these questions in chat so the stage specialist can resume the governed proposal."
+        : "The agent needs confirmation before continuing.",
+      title: `Clarify inputs for ${sectionTitle}`,
+      type: "request_clarification",
+    },
+    text: assistantMessage,
+  };
+}
+
+function normalizeClarificationQuestionsForContext(questions: string[], context: ChatContext) {
+  const filtered = uniqueStrings(questions).filter((question) => !isCoveredByReusableInterviewContext(question, context));
+  if (filtered.length) {
+    return filtered;
+  }
+  const nextField = context.interviewProgress?.effectiveNextMissingField ?? context.interviewProgress?.nextMissingField;
+  return nextField ? [nextField.question] : [];
+}
+
+function isCoveredByReusableInterviewContext(question: string, context: ChatContext) {
+  if (!context.interviewProgress?.reusedAnswers?.length) {
+    return false;
+  }
+  const normalized = question.toLowerCase();
+  const asksForSharedSource =
+    /\bbusiness problem\b/.test(normalized) ||
+    /\bopportunity\b/.test(normalized) ||
+    /\bsource document\b/.test(normalized) ||
+    /\bsource sections?\b/.test(normalized) ||
+    /\bground(?:ed|ing)?\b/.test(normalized) ||
+    /\bstakeholder\b/.test(normalized);
+  const asksForSectionOutcome =
+    /\bmeasurable\b/.test(normalized) ||
+    /\bsuccess measure\b/.test(normalized) ||
+    /\bacceptance criter/i.test(question) ||
+    /\bscope boundary\b/.test(normalized) ||
+    /\bBR-ID\b/i.test(question);
+  return asksForSharedSource && !asksForSectionOutcome;
+}
+
+function buildDeterministicClarificationRequest(
+  prompt: string,
+  context: ChatContext,
+  sourceMetadata: ReturnType<typeof buildSourceMetadata>,
+) {
+  if (context.clarificationAnswer) {
+    return undefined;
+  }
+
+  const asksForVisual = /\b(plantuml|puml|mermaid|diagram|flow\s*chart|visuali[sz]e|draw)\b/i.test(prompt);
+  if (asksForVisual) {
+    return undefined;
+  }
+
+  const promptInvitesClarification =
+    /\b(ask\s+(?:me|questions?)|clarif(?:y|ication)|what\s+(?:do\s+you\s+need|is\s+missing|information\s+is\s+missing)|missing\s+(?:info|information|detail|evidence)|not\s+enough\s+(?:info|information|context))\b/i.test(prompt);
+  const promptRequestsDraft =
+    /\b(draft|create|generate|write|prepare|build|derive|populate|fill|complete)\b/i.test(prompt);
+  const body = Array.isArray(context.summary?.sectionBody)
+    ? context.summary.sectionBody.map((item) => String(item)).join(" ").trim()
+    : "";
+  const selectedSectionIsPlaceholder =
+    !body ||
+    /\b(waiting for source-document intake|upload or link|source documents? (?:arrive|available)|intake placeholder|no section text yet)\b/i.test(body);
+
+  if (!promptInvitesClarification && !(promptRequestsDraft && selectedSectionIsPlaceholder)) {
+    return undefined;
+  }
+
+  const questions = normalizeClarificationQuestionsForContext(stageClarifyingQuestions(context.activeStage, context), context);
+  if (!questions.length && (context.interviewProgress?.effectiveReady ?? context.interviewProgress?.ready)) {
+    return undefined;
+  }
+
+  return buildClarificationResult({
+    blocking: true,
+    context,
+    originalPrompt: prompt,
+    questions,
+    sourceMetadata,
+  });
+}
+
+function stageClarifyingQuestions(stage: ChatContext["activeStage"], context: ChatContext) {
+  const sectionTitle = String(context.summary?.sectionTitle ?? "this section");
+  switch (stage) {
+    case "standards":
+      return [
+        `What method scope or governance standard should ${sectionTitle} enforce?`,
+        "Who owns the gate or standard and who approves exceptions?",
+        "What evidence must downstream stages provide to prove compliance?",
+      ];
+    case "hla":
+      return [
+        "Which reviewed BRS/FRS requirements or source sections should drive this architecture proposal?",
+        "What decision drivers, constraints, risks, dependencies, or target-state assumptions are already agreed?",
+        "What architecture evidence or existing ADO/wiki reference should the proposal cite?",
+      ];
+    case "quality":
+      return [
+        "Which approved requirement, acceptance criterion, or FRS section should QA trace to?",
+        "What test data, environment, evidence source, or defect detail is available?",
+        "Is this for QA strategy, executable BDD/test cases, UAT evidence, defect triage, or release readiness?",
+      ];
+    case "business":
+    default:
+      return [
+        "What business problem or opportunity should this section address?",
+        "What measurable objective, success measure, or BR-ID should the draft trace to?",
+        "What scope boundary, stakeholder, acceptance criterion, or source document should be treated as authoritative?",
+      ];
+  }
+}
+
 function withBmadSource(
   result: ReturnType<typeof buildDeterministicAssistantResult>,
   prompt: string,
@@ -438,6 +930,406 @@ function uniqueStrings(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }
 
+function withAttachedDocumentEvidence(db: WorkbenchDb, context: ChatContext, prompt = ""): ChatContext {
+  const sources = getAttachedDocumentTextSources(db, context, {
+    allowRecentUploads: shouldUseRecentUploadEvidence(prompt),
+  });
+  if (!sources.length) {
+    return context;
+  }
+  return {
+    ...context,
+    summary: {
+      ...(context.summary ?? {}),
+      attachedDocumentEvidence: sources.map((source) => ({
+        id: source.id,
+        name: source.name,
+        preview: source.text.slice(0, 2000),
+      })),
+    },
+  };
+}
+
+function getAttachedDocumentTextSources(
+  db: WorkbenchDb,
+  context: Pick<ChatContext, "activeStage" | "attachedUploadIds" | "currentDocumentId" | "projectId">,
+  options: { allowRecentUploads?: boolean } = {},
+) {
+  const uploadIds = resolveUploadIdsForEvidence(db, context, options);
+  return uploadIds.flatMap((uploadId) => {
+    try {
+      let upload = getUpload(db, uploadId);
+      let text = String(upload.extracted_text ?? "").trim();
+      if (!isSubstantiveExtractedText(text) && typeof upload.local_path === "string") {
+        const extracted = extractTextFromUploadFileSync({
+          filename: String(upload.original_name ?? upload.local_path),
+          localPath: upload.local_path,
+          mimeType: String(upload.mime_type ?? ""),
+        });
+        upload = updateUploadTextExtraction(db, uploadId, {
+          error: extracted.error,
+          status: extracted.status,
+          text: extracted.text,
+        });
+        text = String(upload.extracted_text ?? "").trim();
+      }
+      if (!isSubstantiveExtractedText(text)) {
+        return [];
+      }
+      return [
+        {
+          id: String(upload.id),
+          name: String(upload.original_name ?? "uploaded source document"),
+          text,
+        },
+      ];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function resolveUploadIdsForEvidence(
+  db: WorkbenchDb,
+  context: Pick<ChatContext, "activeStage" | "attachedUploadIds" | "currentDocumentId" | "projectId">,
+  options: { allowRecentUploads?: boolean },
+) {
+  const attachedUploadIds = uniqueStrings(context.attachedUploadIds ?? []);
+  if (attachedUploadIds.length || !options.allowRecentUploads || !context.projectId) {
+    return attachedUploadIds;
+  }
+  return listUploads(db, context.projectId)
+    .filter((upload) => isLikelySourceUploadForContext(upload, context))
+    .slice(0, 3)
+    .map((upload) => String(upload.id));
+}
+
+function shouldUseRecentUploadEvidence(prompt: string) {
+  return /\b(?:attached|uploaded|upload|document|source|brs|frs|business requirements?|functional requirements?|specification)\b/i.test(
+    prompt,
+  );
+}
+
+function isLikelySourceUploadForContext(
+  upload: Record<string, unknown>,
+  context: Pick<ChatContext, "activeStage" | "currentDocumentId">,
+) {
+  const mimeType = String(upload.mime_type ?? "").toLowerCase();
+  if (mimeType.startsWith("image/")) {
+    return false;
+  }
+  const documentId = logicalArtifactId(String(context.currentDocumentId ?? ""));
+  const sourceName = `${String(upload.original_name ?? "")} ${String(upload.local_path ?? "")} ${mimeType}`.toLowerCase();
+  if (documentId === "brs") {
+    return /\bbrs\b|business requirement|business-requirement|specification/.test(sourceName);
+  }
+  if (documentId === "frs") {
+    return /\bfrs\b|functional requirement|functional-requirement|specification/.test(sourceName);
+  }
+  if (documentId === "api-contracts") {
+    return /api|openapi|contract|curl|json|yaml|yml/.test(sourceName);
+  }
+  if (documentId === "hla-pack") {
+    return /\bhla\b|high[- ]level architecture|architecture/.test(sourceName);
+  }
+  if (documentId === "qa-assurance") {
+    return /\bqa\b|test|uat|evidence|defect/.test(sourceName);
+  }
+  if (context.activeStage === "business") {
+    return /\bbrs\b|\bfrs\b|requirement|specification|api|contract/.test(sourceName);
+  }
+  if (context.activeStage === "hla") {
+    return /architecture|\bhla\b|requirement|specification/.test(sourceName);
+  }
+  if (context.activeStage === "quality") {
+    return /\bqa\b|test|uat|evidence|defect|requirement|specification/.test(sourceName);
+  }
+  return false;
+}
+
+function isSubstantiveExtractedText(text: string) {
+  const words = text.match(/[A-Za-z0-9][A-Za-z0-9'-]*/g) ?? [];
+  return text.length >= 80 && words.length >= 16;
+}
+
+function buildInterviewCaptureAnswers(
+  db: WorkbenchDb,
+  prompt: string,
+  context: ChatContext,
+  progress: NonNullable<ChatContext["interviewProgress"]>,
+) {
+  const sources = getAttachedDocumentTextSources(db, context, {
+    allowRecentUploads: shouldUseRecentUploadEvidence(prompt),
+  });
+  const missingRequiredFields = progress.fields.filter((field) => field.required && !field.answered);
+  const effectiveNextField = progress.effectiveNextMissingField ?? progress.nextMissingField;
+  if (!sources.length || !missingRequiredFields.length) {
+    return {
+      answers: [{ answer: prompt, ...(effectiveNextField ? { fieldId: effectiveNextField.fieldId } : {}) }],
+      capturedFromAttachments: false,
+    };
+  }
+
+  return {
+    answers: progress.fields
+      .filter((field) => field.required)
+      .map((field) => ({
+        answer: buildFieldAnswerFromAttachedSources(field.label, prompt, sources),
+        fieldId: field.fieldId,
+      })),
+    capturedFromAttachments: true,
+  };
+}
+
+function buildInterviewSource(progress: NonNullable<ChatContext["interviewProgress"]>) {
+  return {
+    answerIds: progress.capturedAnswers.map((answer) => answer.id),
+    answeredFieldIds: progress.fields
+      .filter((field) => field.answered || field.reusedAnswer)
+      .map((field) => field.fieldId),
+    readyAt: new Date().toISOString(),
+    reusedAnswerIds: progress.reusedAnswers?.map((answer) => answer.id) ?? [],
+  };
+}
+
+function buildFieldAnswerFromAttachedSources(
+  fieldLabel: string,
+  prompt: string,
+  sources: Array<{ id: string; name: string; text: string }>,
+) {
+  const userNote = prompt.trim()
+    ? [`User note supplied with upload: ${prompt.trim()}`]
+    : [];
+  const evidenceBlocks = sources.map((source) => {
+    const excerpt = source.text.slice(0, 5000).trim();
+    return [`Document: ${source.name}`, `Upload id: ${source.id}`, "Extracted evidence:", excerpt].join("\n");
+  });
+
+  return [
+    `${fieldLabel} captured from attached source document evidence.`,
+    ...userNote,
+    ...evidenceBlocks,
+    "Governance note: this extraction should be reviewed before applying any generated proposal.",
+  ].join("\n\n");
+}
+
+function buildClarificationAnswerPrompt(action: ProposedAction, answer: string, context: ChatContext) {
+  const clarification = action.payload.clarification;
+  if (!clarification) {
+    return answer;
+  }
+  const sectionTitle = String(action.payload.sectionTitle ?? context.summary?.sectionTitle ?? "the selected section");
+  const documentTitle = String(context.summary?.documentTitle ?? action.payload.documentId ?? "the selected document");
+
+  return [
+    "Resume the original governed workbench request now that the user has answered the clarification.",
+    "Use the clarification answer as evidence for the target section and draft a governed proposal. Do not echo the answer back as generic advice.",
+    "Synthesize the answer with the original request, target section, current section body, attached source evidence, and stage skill. Keep missing assumptions in assistantMessage, not documentDraft.",
+    "Do not ask the same questions again unless the answer is empty, says the user does not know, or introduces a new critical blocker.",
+    `Target document: ${documentTitle}`,
+    `Target section: ${sectionTitle}`,
+    `Original request: ${clarification.originalPrompt}`,
+    `Clarifying questions answered: ${clarification.questions.join(" | ")}`,
+    `Required evidence expected: ${clarification.requiredEvidence.join(" | ") || "none specified"}`,
+    `User answer: ${answer}`,
+    "Return a concise assistantMessage that says a governed proposal was drafted from the answer, and put the document-ready section text in documentDraft.",
+  ].join("\n");
+}
+
+function buildClarificationAnswerResult(
+  context: ChatContext,
+  sourceMetadata: ReturnType<typeof buildSourceMetadata>,
+): {
+  action: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  text: string;
+} {
+  const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
+  const clarification = context.clarificationAnswer;
+  if (!clarification) {
+    return buildDeterministicAssistantResult("Draft the selected section", { ...context, clarificationAnswer: undefined });
+  }
+
+  const shouldAppend = shouldAppendSelectedSection(clarification.originalPrompt);
+  const shouldReplace = !shouldAppend;
+  const paragraph = buildClarificationDocumentDraftParagraph(context);
+  const documentDraft = [normalizeProposedSectionText(paragraph, context)];
+  const readiness = validateDocumentReadyText(documentDraft, {
+    documentId: context.currentDocumentId,
+    sectionId: context.selectedSectionId,
+    sectionTitle,
+  });
+  const assistantMessage = buildClarificationResumeAssistantMessage(context);
+
+  return {
+    action: {
+      payload: markPayloadDocumentReadiness({
+        assistantMessage,
+        agentSource: sourceMetadata.agentSource,
+        body: shouldReplace ? documentDraft : undefined,
+        citations: sourceMetadata.citations,
+        clarificationSource: buildClarificationSource(context),
+        documentDraft,
+        documentId: context.currentDocumentId,
+        documentReady: readiness.documentReady,
+        documentReadyBlockers: readiness.documentReadyBlockers,
+        paragraph: shouldReplace ? undefined : documentDraft.join("\n\n"),
+        previewMode: shouldReplace ? ("replace" as const) : ("append" as const),
+        sectionId: context.selectedSectionId,
+        sectionTitle,
+        sourceReferences: sourceMetadata.sourceReferences,
+        status: "AI-generated" as const,
+        targetDocumentId: context.currentDocumentId,
+        targetSectionId: context.selectedSectionId,
+      }),
+      rationale:
+        "Review the generated section text below. It is not written into the document until you click Apply.",
+      title: `${shouldReplace ? "Replace" : "Append"} AI draft for ${sectionTitle}`,
+      type: shouldReplace ? ("replace_section_body" as const) : ("append_section_paragraph" as const),
+    },
+    text: assistantMessage,
+  };
+}
+
+function buildClarificationResumeAssistantMessage(context: ChatContext) {
+  const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
+  return `I used your clarification answer to draft a governed proposal for ${sectionTitle}. Review it in Actions before applying it to the document.`;
+}
+
+function buildClarificationSource(context: ChatContext): ProposedActionPayload["clarificationSource"] {
+  const clarification = context.clarificationAnswer;
+  if (!clarification) {
+    return undefined;
+  }
+  return {
+    actionId: clarification.actionId,
+    answerText: clarification.answer,
+    originalPrompt: clarification.originalPrompt,
+    questions: clarification.questions,
+    requiredEvidence: clarification.requiredEvidence,
+  };
+}
+
+function buildClarificationDocumentDraftParagraph(context: ChatContext) {
+  const clarification = context.clarificationAnswer;
+  const answer = sanitizeClarificationAnswer(clarification?.answer ?? "");
+  const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
+  const sectionLabel = sectionTitle.toLowerCase();
+  const questionFocus = summarizeClarificationQuestions(clarification?.questions ?? []);
+
+  if (context.activeStage === "business") {
+    const focus = inferBusinessAnswerFocus(answer);
+    if (/\b(?:not\s+visible|visibility|invisible|cannot\s+see|lack(?:s|ing)?\s+visibility)\b/i.test(answer)) {
+      return `The ${sectionLabel} captures a visibility gap around ${focus}: business stakeholders do not have sufficient visibility of resource allocation, project ownership, delivery status, and related management evidence. The requirement should make this gap traceable to measurable objectives, acceptance criteria, source evidence, and downstream FRS or API validation so improved ${focus} visibility can be reviewed before approval.`;
+    }
+
+    return `The ${sectionLabel} is grounded in the business owner clarification that ${answer}. The governed requirement should translate this input into measurable business outcomes, scope boundaries, stakeholder ownership, acceptance criteria, and traceability links so BRS, FRS, API, architecture, and QA work can validate the intended result without inventing unsupported facts.`;
+  }
+
+  if (context.activeStage === "hla") {
+    return `The ${sectionLabel} uses the clarification answer as architecture evidence: ${answer}. The proposal should connect this evidence to the relevant decision driver, constraint, risk, dependency, transition consideration, and target-state implication so architecture governance can review the decision without treating the clarification as an approval.`;
+  }
+
+  if (context.activeStage === "quality") {
+    return `The ${sectionLabel} uses the clarification answer as QA evidence: ${answer}. The proposal should connect this evidence to requirement coverage, acceptance criteria, test data, environment readiness, execution evidence, defect handling, and UAT or release-readiness checks before QA sign-off.`;
+  }
+
+  return `The ${sectionLabel} uses the clarification answer as governed evidence for ${questionFocus || "the requested work"}: ${answer}. The proposal should define the relevant standard, owner, required evidence, quality rule, and downstream usage without applying or approving the section automatically.`;
+}
+
+function sanitizeClarificationAnswer(answer: string) {
+  const trimmed = answer.replace(/\s+/g, " ").trim();
+  return trimmed.replace(/[.。]+$/g, "") || "the supplied clarification answer";
+}
+
+function summarizeClarificationQuestions(questions: string[]) {
+  return questions
+    .map((question) => question.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("; ");
+}
+
+function inferBusinessAnswerFocus(answer: string) {
+  const normalized = answer.replace(/[.。]+$/g, "").trim();
+  const notVisibleMatch = normalized.match(/^(.+?)\s+(?:is|are|was|were)\s+not\s+visible\b/i);
+  if (notVisibleMatch?.[1]) {
+    return notVisibleMatch[1].trim().toLowerCase();
+  }
+  const visibilityMatch = normalized.match(/\bvisibility\s+(?:of|into|for)\s+(.+?)(?:\s+(?:is|are|must|should)\b|$)/i);
+  if (visibilityMatch?.[1]) {
+    return visibilityMatch[1].trim().toLowerCase();
+  }
+  return normalized.split(/\s+/).slice(0, 8).join(" ").toLowerCase() || "the clarified business capability";
+}
+
+function isInsufficientClarificationAnswer(answer: string) {
+  return /^\s*(?:n\/?a|none|unknown|unsure|not\s+sure|i\s+don'?t\s+know|no\s+idea|tbd)\s*\.?\s*$/i.test(answer);
+}
+
+function buildInterviewQuestionMessage(
+  progress: NonNullable<ChatContext["interviewProgress"]>,
+  options: { capturedFromAttachments?: boolean } = {},
+) {
+  const nextField = progress.nextMissingField;
+  const effectiveNextField = progress.effectiveNextMissingField ?? nextField;
+  const answered = progress.effectiveAnsweredRequiredCount ?? progress.answeredRequiredCount;
+  const total = progress.requiredCount;
+  if (!effectiveNextField) {
+    return "I have enough captured information for this section. I can now draft a governed proposal for review.";
+  }
+  const reused = progress.reusedAnswers?.length
+    ? `I reused ${progress.reusedAnswers.length} source/context answer${progress.reusedAnswers.length === 1 ? "" : "s"} from another section in this document.`
+    : undefined;
+  return [
+    options.capturedFromAttachments
+      ? "I read the attached source document and captured the evidence I could use for this section."
+      : undefined,
+    reused,
+    `Captured ${answered}/${total} required input${total === 1 ? "" : "s"} for this section.`,
+    effectiveNextField.question,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+const COMMAND_VERBS =
+  "ask|clarify|draft|create|generate|write|prepare|build|derive|populate|fill|complete|update|edit|revise|review|assess|triage|render|publish|post|apply|approve|" +
+  "draw|diagram|visuali[sz]e|sketch|map|show|list|summari[sz]e|explain|compare|add|append|replace|rewrite|remove|delete|propose|suggest|validate|check";
+
+function isCommandLikePrompt(prompt: string) {
+  return new RegExp(
+    `^\\s*(?:(?:please|kindly)\\s+)?(?:(?:can|could|would)\\s+you\\s+|(?:do\\s+|go ahead(?:\\s+and)?\\s+|let'?s\\s+))?(?:${COMMAND_VERBS})\\b`,
+    "i",
+  ).test(prompt.trim());
+}
+
+function isDraftCommandPrompt(prompt: string) {
+  return /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+|(?:do\s+|go ahead(?:\s+and)?\s+|let'?s\s+))?(?:draft|create|generate|write|prepare|build|derive|populate|fill|complete)\b/i.test(
+    prompt.trim(),
+  );
+}
+
+function isLikelyClarificationAnswer(prompt: string) {
+  return isLikelyInterviewAnswer(prompt);
+}
+
+function isLikelyInterviewAnswer(prompt: string) {
+  const trimmed = prompt.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.includes("BMAD-GOVERNED-SOURCE")) {
+    return false;
+  }
+  if (/[?]$/.test(trimmed)) {
+    return false;
+  }
+  if (/^\s*(?:what|which|how|why|when|where)\b/i.test(trimmed)) {
+    return false;
+  }
+  return !isCommandLikePrompt(trimmed);
+}
+
 export function retargetChatContextForPrompt(db: WorkbenchDb, prompt: string, context: ChatContext): ChatContext {
   const target = findPromptSectionTarget(prompt, context);
   if (!target) {
@@ -469,6 +1361,15 @@ export function buildDeterministicAssistantResult(
   const cleanedPrompt = stripBmadPromptMetadata(prompt).trim() || "Use the available project material";
   const sourceMetadata = db ? buildSourceMetadata(db, context) : emptySourceMetadata(context);
   const visualDrafts = buildVisualDrafts(cleanedPrompt, context);
+  const clarification = buildDeterministicClarificationRequest(cleanedPrompt, context, sourceMetadata);
+
+  if (clarification) {
+    return clarification;
+  }
+
+  if (context.clarificationAnswer) {
+    return buildClarificationAnswerResult(context, sourceMetadata);
+  }
 
   if (visualDrafts.length) {
     const assistantMessage =
@@ -479,6 +1380,7 @@ export function buildDeterministicAssistantResult(
       action: {
         payload: {
           assistantMessage,
+          agentSource: sourceMetadata.agentSource,
           citations: sourceMetadata.citations,
           documentDraft: [],
           documentId: context.currentDocumentId,
@@ -510,6 +1412,7 @@ export function buildDeterministicAssistantResult(
       action: {
         payload: {
           assistantMessage,
+          agentSource: sourceMetadata.agentSource,
           bddDrafts,
           citations: sourceMetadata.citations,
           documentDraft: [],
@@ -550,6 +1453,7 @@ export function buildDeterministicAssistantResult(
     action: {
       payload: markPayloadDocumentReadiness({
         assistantMessage,
+        agentSource: sourceMetadata.agentSource,
         body: shouldReplace ? documentDraft : undefined,
         citations: sourceMetadata.citations,
         documentDraft,
@@ -586,6 +1490,7 @@ function buildSourceMetadata(db: WorkbenchDb, context: ChatContext, options: { i
   return {
     citations: sourceReferences.map((reference) => reference.title),
     sourceReferences,
+    ...(context.agentRouting ? { agentSource: stageAgentSourceMetadata(context.agentRouting) } : {}),
     targetDocumentId: context.currentDocumentId,
     targetSectionId: context.selectedSectionId,
   };
@@ -595,6 +1500,7 @@ function emptySourceMetadata(context: ChatContext) {
   return {
     citations: [],
     sourceReferences: [],
+    ...(context.agentRouting ? { agentSource: stageAgentSourceMetadata(context.agentRouting) } : {}),
     targetDocumentId: context.currentDocumentId,
     targetSectionId: context.selectedSectionId,
   };
@@ -923,7 +1829,7 @@ function buildMermaidSource(sectionTitle: string, prompt: string) {
 
 export function buildSystemPrompt(context: ChatContext) {
   const opco = context.opco ?? DEFAULT_OPCO;
-  return [
+  const lines = [
     "You are the assistant inside an MTN requirements-to-architecture workbench.",
     `The only supported OpCo in this workbench is MTN ${DEFAULT_OPCO}.`,
     `Always treat the current OpCo as MTN ${opco}. If the user omits the OpCo, assume MTN ${opco}.`,
@@ -934,9 +1840,11 @@ export function buildSystemPrompt(context: ChatContext) {
     "When the user message contains BMAD-GOVERNED-SOURCE, use BMAD only as governed method guidance. Draft proposals may cite BMad Method when used, but must never approve, publish, close QA sign-off, or claim an action was applied.",
     "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
     "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",
+    "Clarification loop: when critical required inputs or evidence are missing and a defensible proposal cannot be drafted, set requiresAnswerBeforeProposal to true, put direct questions in clarifyingQuestions, and leave documentDraft, visualDrafts, and bddDrafts empty. When gaps are non-critical, set requiresAnswerBeforeProposal to false, include questions in assistantMessage, and draft only what is defensible.",
+    "Section memory: Stage interview progress may include reusedAnswers and effective* fields from sibling sections in the same document. Treat reused source/context answers as grounding evidence and do not ask the same source/context question again; still ask for genuinely section-specific outcomes when missing.",
     "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",
     "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
-    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
+    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"clarifyingQuestions\":[\"question\"],\"requiresAnswerBeforeProposal\":false,\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
     "assistantMessage may be conversational and may suggest next steps. documentDraft must be publication-ready section text only.",
     "If the user asks a question or requests a review, assessment, or status check rather than document content, put the complete answer in assistantMessage and return documentDraft, visualDrafts, and bddDrafts all empty — no proposal card will be created for advice-only answers. Never put guidance, checklists of missing information, or instructions to the document owner into documentDraft.",
     "documentDraft must not include offers, questions, 'If you want', 'I can', headings, duplicate section titles, alternatives, or AI/meta commentary.",
@@ -959,9 +1867,20 @@ export function buildSystemPrompt(context: ChatContext) {
     `ADO project reference: ${context.adoProjectReference ?? "not linked"}.`,
     `Section status: ${String(context.summary?.sectionStatus ?? "unknown")}.`,
     `Section body: ${JSON.stringify(context.summary?.sectionBody ?? [])}`,
+    `Stage interview progress: ${JSON.stringify(context.interviewProgress ?? context.summary?.interviewProgress ?? {})}`,
+    `Attached source document evidence: ${JSON.stringify(context.summary?.attachedDocumentEvidence ?? [])}`,
     `Pending proposal: ${JSON.stringify(context.pendingProposal ?? {})}`,
+    `Answered clarification: ${JSON.stringify(context.clarificationAnswer ?? {})}`,
     `Stage documents in scope: ${JSON.stringify(context.summary?.stageDocuments ?? [])}`,
-  ].join("\n");
+  ];
+  if (context.agentRouting && context.agentSkill) {
+    lines.push(
+      `Supervisor routing: ${JSON.stringify(context.agentRouting)}.`,
+      "Stage skill profile:",
+      formatStageSkillForPrompt(context.agentSkill),
+    );
+  }
+  return lines.join("\n");
 }
 
 function buildDocumentDraftParagraph(prompt: string, stage: string, sectionTitle: string) {

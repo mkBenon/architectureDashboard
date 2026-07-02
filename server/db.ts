@@ -12,8 +12,15 @@ import {
   assertDocumentReadyText,
   markPayloadDocumentReadiness,
 } from "./document-readiness.js";
+import {
+  buildStageInterviewProgress,
+  getInterviewFieldsForTarget,
+} from "./stage-interview.js";
 import type {
   ActionStatus,
+  AgentKind,
+  AgentRoutingDecision,
+  StageAgentRole,
   BddDraft,
   ChatContext,
   DocumentSeed,
@@ -23,6 +30,8 @@ import type {
   ReferenceAccessLevel,
   ReferenceMaterial,
   SectionStatus,
+  StageInterviewAnswer,
+  StageInterviewProgress,
   SectionVisual,
   SectionVisualAdoSyncStatus,
   SectionVisualDraft,
@@ -222,6 +231,7 @@ export type WorkbenchSnapshot = {
   chatSessions: Array<Record<string, unknown>>;
   documents: WorkbenchDocument[];
   governedActions: ProposedAction[];
+  interviewProgress: StageInterviewProgress[];
   pendingActions: ProposedAction[];
   project: Record<string, unknown>;
   qa: QaWorkbench;
@@ -744,6 +754,335 @@ export function deleteProject(db: WorkbenchDb, projectId: string) {
   return { deleted: true, id: projectId, name };
 }
 
+export function clearProjectStageContent(
+  db: WorkbenchDb,
+  projectId: string,
+  {
+    actorRole = "Functional Analyst",
+    stages = ["business", "hla", "quality"],
+  }: { actorRole?: string; stages?: StageKey[] } = {},
+) {
+  if (projectId === GLOBAL_STANDARDS_SCOPE_ID) {
+    throw new HttpError(400, "The global standards scope cannot be cleared this way.");
+  }
+  getProject(db, projectId);
+  const downstreamStages = new Set<StageKey>(["business", "hla", "quality"]);
+  const resetStages = stages.filter((stage) => downstreamStages.has(stage));
+  if (!resetStages.length) {
+    throw new HttpError(400, "At least one downstream stage is required.");
+  }
+
+  const stagePlaceholders = resetStages.map(() => "?").join(", ");
+  const sectionRows = db
+    .prepare(
+      `select d.id as document_id, d.stage_key, ds.id as section_id, ds.status, ds.body_json
+       from documents d
+       join document_sections ds on ds.document_id = d.id
+       where d.project_id = ? and d.stage_key in (${stagePlaceholders})
+       order by d.sort_order, ds.sort_order`,
+    )
+    .all(projectId, ...resetStages) as Array<{
+    body_json: string;
+    document_id: string;
+    section_id: string;
+    stage_key: StageKey;
+    status: SectionStatus;
+  }>;
+  const documentIds = Array.from(new Set(sectionRows.map((row) => row.document_id)));
+  const documentIdSet = new Set(documentIds);
+  const sectionIds = Array.from(new Set(sectionRows.map((row) => row.section_id)));
+  const sectionIdSet = new Set(sectionIds);
+  const documentPlaceholders = documentIds.map(() => "?").join(", ");
+  const now = new Date().toISOString();
+  const count = (sql: string, ...params: unknown[]) =>
+    Number((db.prepare(sql).get(...params) as { count?: number } | undefined)?.count ?? 0);
+
+  const visualsCleared = documentIds.length
+    ? count(`select count(*) as count from section_visuals where project_id = ? and document_id in (${documentPlaceholders})`, projectId, ...documentIds)
+    : 0;
+  const chatSessionsToClear = db
+    .prepare(`select id from chat_sessions where project_id = ? and stage_key in (${stagePlaceholders})`)
+    .all(projectId, ...resetStages) as Array<{ id: string }>;
+  const chatSessionIds = chatSessionsToClear.map((row) => String(row.id));
+  const chatSessionIdSet = new Set(chatSessionIds);
+  const chatSessionPlaceholders = chatSessionIds.map(() => "?").join(", ");
+  const chatMessagesCleared = chatSessionIds.length
+    ? count(`select count(*) as count from chat_messages where session_id in (${chatSessionPlaceholders})`, ...chatSessionIds)
+    : 0;
+  const projectActions = (db.prepare("select * from proposed_actions where project_id = ?").all(projectId) as Array<
+    Record<string, unknown>
+  >).map(mapActionRow);
+  const actionsToClear = projectActions.filter((action) =>
+    actionTargetsClearedContent(action, {
+      documentIds: documentIdSet,
+      resetStages: new Set(resetStages),
+      sectionIds: sectionIdSet,
+      sessionIds: chatSessionIdSet,
+    }),
+  );
+  const actionIdsToClear = Array.from(new Set(actionsToClear.map((action) => action.id)));
+  const actionPlaceholders = actionIdsToClear.map(() => "?").join(", ");
+  const pendingActionsCleared = actionsToClear.filter((action) => action.status === "pending").length;
+  const governedActionsCleared = actionsToClear.length;
+  const agentRunsToClear = db
+    .prepare(
+      `select id from agent_runs
+       where project_id = ?
+         and (stage_key in (${stagePlaceholders})
+              ${chatSessionIds.length ? `or session_id in (${chatSessionPlaceholders})` : ""})`,
+    )
+    .all(projectId, ...resetStages, ...chatSessionIds) as Array<{ id: string }>;
+  const agentRunIds = agentRunsToClear.map((row) => String(row.id));
+  const agentRunPlaceholders = agentRunIds.map(() => "?").join(", ");
+  const agentStepsCleared = agentRunIds.length
+    ? count(`select count(*) as count from agent_steps where run_id in (${agentRunPlaceholders})`, ...agentRunIds)
+    : 0;
+  const qaArtifactsCleared =
+    count("select count(*) as count from test_scenarios where project_id = ?", projectId) +
+    count("select count(*) as count from test_cases where project_id = ?", projectId) +
+    count("select count(*) as count from test_steps where test_case_id in (select id from test_cases where project_id = ?)", projectId) +
+    count("select count(*) as count from test_data_sets where project_id = ?", projectId) +
+    count("select count(*) as count from test_runs where project_id = ?", projectId) +
+    count("select count(*) as count from test_evidence where project_id = ?", projectId) +
+    count("select count(*) as count from defects where project_id = ?", projectId) +
+    count("select count(*) as count from qa_gate_results where project_id = ?", projectId);
+  const apiContractsCleared = count("select count(*) as count from api_contracts where project_id = ?", projectId);
+  const traceabilityCleared = count("select count(*) as count from traceability_links where project_id = ?", projectId);
+  const sectionVersionsCleared = documentIds.length
+    ? count(`select count(*) as count from section_versions where project_id = ? and document_id in (${documentPlaceholders})`, projectId, ...documentIds)
+    : 0;
+  const sectionApprovalsCleared = documentIds.length
+    ? count(`select count(*) as count from section_approvals where project_id = ? and document_id in (${documentPlaceholders})`, projectId, ...documentIds) +
+      count(`select count(*) as count from approvals where project_id = ? and document_id in (${documentPlaceholders})`, projectId, ...documentIds)
+    : 0;
+  const sectionReferencesCleared = documentIds.length
+    ? count(`select count(*) as count from section_references where project_id = ? and document_id in (${documentPlaceholders})`, projectId, ...documentIds)
+    : 0;
+  const syncMetadataCleared = documentIds.length
+    ? count(`select count(*) as count from section_sync_metadata where document_id in (${documentPlaceholders})`, ...documentIds)
+    : 0;
+  const adoRemoteRefsCleared = count(
+    `select count(*) as count from ado_remote_refs
+     where project_id = ?
+       and not (kind in ('project', 'wiki') and coalesce(local_type, '') in ('', 'project', 'wiki'))`,
+    projectId,
+  );
+  const webhookEventsCleared = count(
+    "select count(*) as count from webhook_events where project_id = ? and event_type like 'workitem.%'",
+    projectId,
+  );
+  const interviewAnswersCleared = count(
+    `select count(*) as count from stage_interview_answers where project_id = ? and stage_key in (${stagePlaceholders})`,
+    projectId,
+    ...resetStages,
+  );
+  const monitorFindingsCleared = count("select count(*) as count from monitor_findings where project_id = ?", projectId);
+  const uploadsToClear = db
+    .prepare(
+      `select id, local_path from uploads
+       where project_id = ?
+         and id not in (select upload_id from standards_documents)`,
+    )
+    .all(projectId) as Array<{ id: string; local_path?: string }>;
+  const uploadsCleared = uploadsToClear.length;
+
+  const tx = db.transaction(() => {
+    if (documentIds.length) {
+      db.prepare(`delete from section_versions where project_id = ? and document_id in (${documentPlaceholders})`).run(
+        projectId,
+        ...documentIds,
+      );
+      db.prepare(
+        `update documents
+         set traceability_json = ?, comments_json = ?, updated_at = ?
+         where project_id = ? and stage_key in (${stagePlaceholders})`,
+      ).run(json([]), json([]), now, projectId, ...resetStages);
+    }
+
+    const updateSection = db.prepare(
+      `update document_sections
+       set body_json = ?, status = 'Draft', updated_at = ?
+       where document_id = ? and id = ?`,
+    );
+    for (const row of sectionRows) {
+      updateSection.run(json([]), now, row.document_id, row.section_id);
+      createSectionVersion(db, {
+        actorRole,
+        body: [],
+        documentId: row.document_id,
+        eventType: "edit",
+        sectionId: row.section_id,
+        status: "Draft",
+        summary: "Section cleared by downstream stage reset.",
+      });
+    }
+
+    if (documentIds.length) {
+      db.prepare(`delete from section_visuals where project_id = ? and document_id in (${documentPlaceholders})`).run(
+        projectId,
+        ...documentIds,
+      );
+      db.prepare(`delete from section_sync_metadata where document_id in (${documentPlaceholders})`).run(...documentIds);
+      db.prepare(`delete from section_approvals where project_id = ? and document_id in (${documentPlaceholders})`).run(
+        projectId,
+        ...documentIds,
+      );
+      db.prepare(`delete from approvals where project_id = ? and document_id in (${documentPlaceholders})`).run(
+        projectId,
+        ...documentIds,
+      );
+      db.prepare(`delete from section_references where project_id = ? and document_id in (${documentPlaceholders})`).run(
+        projectId,
+        ...documentIds,
+      );
+    }
+
+    if (actionIdsToClear.length) {
+      db.prepare(`delete from proposed_actions where id in (${actionPlaceholders})`).run(...actionIdsToClear);
+    }
+    if (agentRunIds.length) {
+      db.prepare(`delete from agent_runs where id in (${agentRunPlaceholders})`).run(...agentRunIds);
+    }
+    if (chatSessionIds.length) {
+      db.prepare(`delete from chat_sessions where id in (${chatSessionPlaceholders})`).run(...chatSessionIds);
+    }
+
+    db.prepare("delete from api_contracts where project_id = ?").run(projectId);
+    db.prepare("delete from traceability_links where project_id = ?").run(projectId);
+    db.prepare("delete from test_evidence where project_id = ?").run(projectId);
+    db.prepare("delete from test_runs where project_id = ?").run(projectId);
+    db.prepare("delete from defects where project_id = ?").run(projectId);
+    db.prepare("delete from test_data_sets where project_id = ?").run(projectId);
+    db.prepare("delete from test_steps where test_case_id in (select id from test_cases where project_id = ?)").run(projectId);
+    db.prepare("delete from test_cases where project_id = ?").run(projectId);
+    db.prepare("delete from test_scenarios where project_id = ?").run(projectId);
+    db.prepare("delete from qa_gate_results where project_id = ?").run(projectId);
+    db.prepare(
+      `delete from ado_remote_refs
+       where project_id = ?
+         and not (kind in ('project', 'wiki') and coalesce(local_type, '') in ('', 'project', 'wiki'))`,
+    ).run(projectId);
+    db.prepare("delete from webhook_events where project_id = ? and event_type like 'workitem.%'").run(projectId);
+    db.prepare(`delete from stage_interview_answers where project_id = ? and stage_key in (${stagePlaceholders})`).run(
+      projectId,
+      ...resetStages,
+    );
+    db.prepare("delete from monitor_findings where project_id = ?").run(projectId);
+    if (uploadsToClear.length) {
+      db.prepare(
+        `delete from uploads
+         where project_id = ?
+           and id not in (select upload_id from standards_documents)`,
+      ).run(projectId);
+    }
+
+    db.prepare("update projects set updated_at = ? where id = ?").run(now, projectId);
+    createAuditEvent(db, {
+      action: "project.stage_content.cleared",
+      actorRole,
+      details: {
+        adoRemoteRefsCleared,
+        agentRunsCleared: agentRunIds.length,
+        agentStepsCleared,
+        apiContractsCleared,
+        chatMessagesCleared,
+        chatSessionsCleared: chatSessionIds.length,
+        documentsCleared: documentIds.length,
+        governedActionsCleared,
+        interviewAnswersCleared,
+        monitorFindingsCleared,
+        pendingActionsCleared,
+        qaArtifactsCleared,
+        sectionApprovalsCleared,
+        sectionReferencesCleared,
+        sectionsCleared: sectionRows.length,
+        sectionVersionsCleared,
+        stages: resetStages,
+        syncMetadataCleared,
+        traceabilityCleared,
+        uploadsCleared,
+        webhookEventsCleared,
+        visualsCleared,
+      },
+      projectId,
+      targetId: projectId,
+      targetType: "project",
+    });
+  });
+  tx();
+
+  for (const dir of ["visuals", "qa-evidence"]) {
+    fs.rmSync(path.resolve(process.cwd(), "data", dir, projectId), { force: true, recursive: true });
+  }
+  for (const upload of uploadsToClear) {
+    if (upload.local_path) {
+      fs.rmSync(String(upload.local_path), { force: true });
+    }
+  }
+  fs.rmSync(path.resolve(process.cwd(), "data", "uploads", projectId), { force: true, recursive: true });
+
+  return {
+    adoRemoteRefsCleared,
+    agentRunsCleared: agentRunIds.length,
+    agentStepsCleared,
+    apiContractsCleared,
+    chatMessagesCleared,
+    chatSessionsCleared: chatSessionIds.length,
+    cleared: true,
+    documentsCleared: documentIds.length,
+    governedActionsCleared,
+    interviewAnswersCleared,
+    monitorFindingsCleared,
+    pendingActionsCleared,
+    qaArtifactsCleared,
+    sectionApprovalsCleared,
+    sectionReferencesCleared,
+    sectionsCleared: sectionRows.length,
+    sectionVersionsCleared,
+    stages: resetStages,
+    syncMetadataCleared,
+    traceabilityCleared,
+    uploadsCleared,
+    webhookEventsCleared,
+    visualsCleared,
+  };
+}
+
+function actionTargetsClearedContent(
+  action: ProposedAction,
+  {
+    documentIds,
+    resetStages,
+    sectionIds,
+    sessionIds,
+  }: {
+    documentIds: Set<string>;
+    resetStages: Set<StageKey>;
+    sectionIds: Set<string>;
+    sessionIds: Set<string>;
+  },
+) {
+  if (action.type === "propose_ado_work_item_plan" || action.type === "upsert_bdd_test_cases") {
+    return true;
+  }
+  const payload = action.payload ?? {};
+  if (action.sessionId && sessionIds.has(action.sessionId)) {
+    return true;
+  }
+  if (payload.agentSource?.stageKey && resetStages.has(payload.agentSource.stageKey)) {
+    return true;
+  }
+  if (payload.bmadSource?.stageKey && resetStages.has(payload.bmadSource.stageKey)) {
+    return true;
+  }
+  return (
+    [payload.documentId, payload.targetDocumentId].some(
+      (documentId) => typeof documentId === "string" && documentIds.has(documentId),
+    ) ||
+    [payload.sectionId, payload.targetSectionId].some((sectionId) => typeof sectionId === "string" && sectionIds.has(sectionId))
+  );
+}
+
 export function getProject(db: WorkbenchDb, projectId = getDefaultProjectId(db)) {
   const row = db.prepare("select * from projects where id = ?").get(projectId) as
     | Record<string, unknown>
@@ -763,6 +1102,7 @@ export function getWorkbench(db: WorkbenchDb, projectId = getDefaultProjectId(db
     chatSessions: listChatSessions(db, projectId),
     documents: listDocuments(db, projectId),
     governedActions: listGovernedActions(db, projectId, 50),
+    interviewProgress: listStageInterviewProgress(db, projectId),
     pendingActions: listPendingActions(db, projectId),
     project,
     qa: getQaWorkbench(db, projectId),
@@ -822,6 +1162,166 @@ export function listDocuments(db: WorkbenchDb, projectId: string): WorkbenchDocu
     traceability: parseJson<string[]>(document.traceability_json, []),
     type: String(document.type),
   }));
+}
+
+export function listStageInterviewProgress(db: WorkbenchDb, projectId: string): StageInterviewProgress[] {
+  const documents = listDocuments(db, projectId);
+  const answers = listStageInterviewAnswers(db, projectId);
+  return documents.flatMap((document) =>
+    document.sections.map((section) => {
+      const answerProjectId = document.stageKey === "standards" ? GLOBAL_STANDARDS_SCOPE_ID : projectId;
+      return buildStageInterviewProgress(
+        document,
+        section,
+        answers.filter(
+          (answer) =>
+            answer.projectId === answerProjectId &&
+            logicalArtifactId(answer.documentId) === logicalArtifactId(document.id) &&
+            answer.sectionId === section.id,
+        ),
+        answers.filter(
+          (answer) =>
+            answer.projectId === answerProjectId &&
+            logicalArtifactId(answer.documentId) === logicalArtifactId(document.id) &&
+            answer.stageKey === document.stageKey,
+        ),
+      );
+    }),
+  );
+}
+
+export function getStageInterviewProgress(
+  db: WorkbenchDb,
+  projectId: string,
+  {
+    documentId,
+    sectionId,
+  }: {
+    documentId?: string;
+    sectionId?: string;
+  },
+): StageInterviewProgress | undefined {
+  if (!documentId || !sectionId) {
+    return undefined;
+  }
+  return listStageInterviewProgress(db, projectId).find(
+    (progress) =>
+      (progress.documentId === documentId || logicalArtifactId(progress.documentId) === logicalArtifactId(documentId)) &&
+      progress.sectionId === sectionId,
+  );
+}
+
+export function listStageInterviewAnswers(db: WorkbenchDb, projectId: string): StageInterviewAnswer[] {
+  const projectIds = scopedProjectIdsWithGlobalStandards(projectId);
+  const placeholders = projectIds.map(() => "?").join(", ");
+  return (db
+    .prepare(
+      `select * from stage_interview_answers
+       where project_id in (${placeholders})
+       order by updated_at desc, created_at desc`,
+    )
+    .all(...projectIds) as Array<Record<string, unknown>>).map(mapStageInterviewAnswerRow);
+}
+
+export function upsertStageInterviewAnswer(
+  db: WorkbenchDb,
+  {
+    actorRole = "Functional Analyst",
+    answer,
+    documentId,
+    fieldId,
+    messageId,
+    projectId,
+    sectionId,
+    sessionId,
+    stageKey,
+  }: {
+    actorRole?: string;
+    answer: string;
+    documentId: string;
+    fieldId?: string;
+    messageId?: string;
+    projectId: string;
+    sectionId: string;
+    sessionId?: string;
+    stageKey: StageKey;
+  },
+) {
+  const fields = getInterviewFieldsForTarget(documentId, sectionId, stageKey);
+  const scopedAnswers = listStageInterviewAnswers(db, projectId).filter(
+    (item) => item.projectId === projectId && item.documentId === documentId && item.sectionId === sectionId,
+  );
+  const progress = buildStageInterviewProgress(
+    { id: documentId, sections: [{ id: sectionId, title: sectionId }], stageKey, type: "" },
+    { id: sectionId, title: sectionId },
+    scopedAnswers,
+  );
+  const field = fieldId
+    ? fields.find((candidate) => candidate.fieldId === fieldId)
+    : progress.nextMissingField ?? fields.find((candidate) => candidate.required);
+  if (!field) {
+    return undefined;
+  }
+
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare(
+      `select * from stage_interview_answers
+       where project_id = ? and document_id = ? and section_id = ? and field_id = ?
+       limit 1`,
+    )
+    .get(projectId, documentId, sectionId, field.fieldId) as Record<string, unknown> | undefined;
+
+  if (existing) {
+    db.prepare(
+      `update stage_interview_answers
+       set answer_text = ?, actor_role = ?, session_id = ?, message_id = ?, updated_at = ?
+       where id = ?`,
+    ).run(answer, actorRole, sessionId ?? null, messageId ?? null, now, existing.id);
+  } else {
+    db.prepare(
+      `insert into stage_interview_answers
+        (id, project_id, session_id, message_id, field_id, stage_key, document_id, section_id,
+         answer_text, actor_role, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      randomUUID(),
+      projectId,
+      sessionId ?? null,
+      messageId ?? null,
+      field.fieldId,
+      stageKey,
+      documentId,
+      sectionId,
+      answer,
+      actorRole,
+      now,
+      now,
+    );
+  }
+
+  const saved = db
+    .prepare(
+      `select * from stage_interview_answers
+       where project_id = ? and document_id = ? and section_id = ? and field_id = ?
+       limit 1`,
+    )
+    .get(projectId, documentId, sectionId, field.fieldId) as Record<string, unknown>;
+  const mapped = mapStageInterviewAnswerRow(saved);
+  createAuditEvent(db, {
+    action: "stage_interview.answer_captured",
+    actorRole,
+    details: {
+      documentId,
+      fieldId: field.fieldId,
+      sectionId,
+      stageKey,
+    },
+    projectId,
+    targetId: mapped.id,
+    targetType: "stage_interview_answer",
+  });
+  return mapped;
 }
 
 export function getDocument(db: WorkbenchDb, documentId: string) {
@@ -1117,6 +1617,106 @@ export function listGovernedActions(db: WorkbenchDb, projectId: string, limit = 
     .all(...projectIds, limit) as Array<Record<string, unknown>>).map(mapActionRow);
 }
 
+export function findPendingClarificationAction(
+  db: WorkbenchDb,
+  {
+    documentId,
+    projectId,
+    sectionId,
+    sessionId,
+    stageKey,
+  }: {
+    documentId?: string;
+    projectId: string;
+    sectionId?: string;
+    sessionId: string;
+    stageKey?: StageKey;
+  },
+) {
+  return listPendingActions(db, projectId).find((action) => {
+    if (action.type !== "request_clarification" || action.sessionId !== sessionId) {
+      return false;
+    }
+    const clarificationStage = action.payload.agentSource?.stageKey;
+    if (stageKey && clarificationStage && clarificationStage !== stageKey) {
+      return false;
+    }
+    const actionDocumentId = action.payload.documentId ?? action.payload.targetDocumentId;
+    const actionSectionId = action.payload.sectionId ?? action.payload.targetSectionId;
+    if (documentId && actionDocumentId && actionDocumentId !== documentId) {
+      return false;
+    }
+    if (sectionId && actionSectionId && actionSectionId !== sectionId) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function markClarificationAnswered(
+  db: WorkbenchDb,
+  actionId: string,
+  {
+    actorRole = "Functional Analyst",
+    answerMessageId,
+    answerText,
+    answeredAt = new Date().toISOString(),
+    resumedActionId,
+  }: {
+    actorRole?: string;
+    answerMessageId: string;
+    answerText: string;
+    answeredAt?: string;
+    resumedActionId?: string;
+  },
+) {
+  const action = getProposedAction(db, actionId);
+  if (action.status !== "pending") {
+    throw new HttpError(409, "Clarification request is no longer pending.");
+  }
+  if (action.type !== "request_clarification" || !action.payload.clarification) {
+    throw new HttpError(400, "Action is not a clarification request.");
+  }
+
+  const payload: ProposedActionPayload = {
+    ...action.payload,
+    clarification: {
+      ...action.payload.clarification,
+      answerMessageId,
+      answeredAt,
+      answeredByRole: actorRole,
+      answerText,
+      resumedActionId,
+      status: "answered",
+    },
+  };
+  db.prepare("update proposed_actions set status = 'applied', applied_at = ?, payload_json = ? where id = ?").run(
+    answeredAt,
+    json(payload),
+    actionId,
+  );
+  createAuditEvent(db, {
+    action: "agent.clarification.answered",
+    actorRole,
+    details: {
+      actionTitle: action.title,
+      questionCount: action.payload.clarification.questions.length,
+      resumedActionId,
+      stageKey: action.payload.agentSource?.stageKey,
+    },
+    projectId: String(action.projectId),
+    targetId: actionId,
+    targetType: "proposed_action",
+  });
+  const answeredAction = { ...action, appliedAt: answeredAt, payload, status: "applied" as ActionStatus };
+  publishWorkbenchEvent({
+    data: { action: answeredAction },
+    projectId: String(action.projectId),
+    type: "action.updated",
+  });
+  return answeredAction;
+}
+
 export function applyProposedAction(
   db: WorkbenchDb,
   actionId: string,
@@ -1130,6 +1730,9 @@ export function applyProposedAction(
   }
   if (action.type === "triage_webhook_comment") {
     throw new HttpError(400, "Webhook comment triage actions must be processed with the triage endpoint.");
+  }
+  if (action.type === "request_clarification") {
+    throw new HttpError(400, "Clarification requests must be answered in chat or dismissed.");
   }
 
   let updatedSection:
@@ -1275,6 +1878,28 @@ export function applyProposedAction(
     action: appliedAction,
     updatedQa,
     updatedSection,
+    updatedVisuals,
+  };
+}
+
+export async function applyProposedActionAndRenderVisuals(
+  db: WorkbenchDb,
+  actionId: string,
+  actorRole = "Functional Analyst",
+  target?: { documentId?: string; sectionId?: string },
+) {
+  const result = applyProposedAction(db, actionId, actorRole, target);
+  if (!result.updatedVisuals.length) {
+    return result;
+  }
+
+  const updatedVisuals = [];
+  for (const visual of result.updatedVisuals) {
+    updatedVisuals.push(visual.kind === "plantuml" ? await renderSectionVisual(db, visual.id) : visual);
+  }
+
+  return {
+    ...result,
     updatedVisuals,
   };
 }
@@ -1443,30 +2068,49 @@ export function getProposedAction(db: WorkbenchDb, actionId: string): ProposedAc
 export function createUploadRecord(
   db: WorkbenchDb,
   {
+    extractedText,
+    textExtractionError,
+    textExtractionStatus = "pending",
     localPath,
     mimeType,
     originalName,
     projectId,
     size,
   }: {
+    extractedText?: string;
     localPath: string;
     mimeType: string;
     originalName: string;
     projectId: string;
     size: number;
+    textExtractionError?: string;
+    textExtractionStatus?: string;
   },
 ) {
   const now = new Date().toISOString();
   const id = randomUUID();
   db.prepare(
     `insert into uploads
-      (id, project_id, original_name, mime_type, size, local_path, indexing_status, created_at, updated_at)
-     values (?, ?, ?, ?, ?, ?, 'stored', ?, ?)`,
-  ).run(id, projectId, originalName, mimeType, size, localPath, now, now);
+      (id, project_id, original_name, mime_type, size, local_path, indexing_status,
+       extracted_text, text_extraction_status, text_extraction_error, created_at, updated_at)
+     values (?, ?, ?, ?, ?, ?, 'stored', ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    projectId,
+    originalName,
+    mimeType,
+    size,
+    localPath,
+    extractedText ?? null,
+    textExtractionStatus,
+    textExtractionError ?? null,
+    now,
+    now,
+  );
   createAuditEvent(db, {
     action: "upload.stored",
     actorRole: "Functional Analyst",
-    details: { originalName, size },
+    details: { originalName, size, textExtractionStatus },
     projectId,
     targetId: id,
     targetType: "upload",
@@ -1507,6 +2151,24 @@ export function updateUploadIndexing(
          openai_vector_store_id = coalesce(?, openai_vector_store_id), error = ?, updated_at = ?
      where id = ?`,
   ).run(patch.status, patch.openaiFileId ?? null, patch.openaiVectorStoreId ?? null, patch.error ?? null, now, uploadId);
+  return getUpload(db, uploadId);
+}
+
+export function updateUploadTextExtraction(
+  db: WorkbenchDb,
+  uploadId: string,
+  patch: {
+    error?: string;
+    status: string;
+    text?: string;
+  },
+) {
+  const now = new Date().toISOString();
+  db.prepare(
+    `update uploads
+     set extracted_text = ?, text_extraction_status = ?, text_extraction_error = ?, updated_at = ?
+     where id = ?`,
+  ).run(patch.text ?? null, patch.status, patch.error ?? null, now, uploadId);
   return getUpload(db, uploadId);
 }
 
@@ -1878,7 +2540,12 @@ export async function renderSectionVisual(db: WorkbenchDb, visualId: string) {
   updateSectionVisual(db, visualId, { renderStatus: "rendering" });
   const encoded = encodePlantUml(visual.sourceText);
   const baseUrl = process.env.PLANTUML_SERVER_URL.replace(/\/+$/, "");
-  const response = await fetch(`${baseUrl}/svg/${encoded}`);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/svg/${encoded}`);
+  } catch {
+    return updateSectionVisual(db, visualId, { renderStatus: "failed" });
+  }
   if (!response.ok) {
     return updateSectionVisual(db, visualId, { renderStatus: "failed" });
   }
@@ -3144,14 +3811,21 @@ export type AgentStepRecord = {
 };
 
 export type AgentRunRecord = {
+  agentKind?: AgentKind;
+  agentRole?: StageAgentRole;
   completedAt?: string;
   createdAt: string;
+  handoffReason?: string;
   id: string;
   messageId?: string;
+  parentRunId?: string;
   projectId: string;
   prompt: string;
+  routingDecision?: AgentRoutingDecision;
   sessionId?: string;
+  skillId?: string;
   source?: string;
+  stageKey?: StageKey;
   status: string;
   stepCount: number;
   steps: AgentStepRecord[];
@@ -3159,14 +3833,42 @@ export type AgentRunRecord = {
 
 export function createAgentRun(
   db: WorkbenchDb,
-  input: { projectId: string; prompt: string; sessionId?: string },
+  input: {
+    agentKind?: AgentKind;
+    agentRole?: StageAgentRole;
+    handoffReason?: string;
+    parentRunId?: string;
+    projectId: string;
+    prompt: string;
+    routingDecision?: AgentRoutingDecision;
+    sessionId?: string;
+    skillId?: string;
+    stageKey?: StageKey;
+  },
 ) {
   const id = randomUUID();
   const now = new Date().toISOString();
   db.prepare(
-    `insert into agent_runs (id, project_id, session_id, prompt, status, step_count, created_at)
-     values (?, ?, ?, ?, 'running', 0, ?)`,
-  ).run(id, input.projectId, input.sessionId ?? null, input.prompt, now);
+    `insert into agent_runs (
+       id, project_id, session_id, parent_run_id, prompt, status, source, step_count,
+       agent_role, agent_kind, stage_key, skill_id, routing_decision_json, handoff_reason,
+       created_at
+     )
+     values (?, ?, ?, ?, ?, 'running', null, 0, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.projectId,
+    input.sessionId ?? null,
+    input.parentRunId ?? null,
+    input.prompt,
+    input.agentRole ?? null,
+    input.agentKind ?? null,
+    input.stageKey ?? null,
+    input.skillId ?? null,
+    input.routingDecision ? JSON.stringify(input.routingDecision) : null,
+    input.handoffReason ?? null,
+    now,
+  );
   return { createdAt: now, id };
 }
 
@@ -3205,14 +3907,31 @@ export function listAgentRuns(db: WorkbenchDb, projectId: string, limit = 20): A
     .all(projectId, limit) as Array<Record<string, unknown>>;
   const stepStmt = db.prepare("select * from agent_steps where run_id = ? order by ordinal");
   return runs.map((run) => ({
+    agentKind: run.agent_kind === "supervisor" || run.agent_kind === "stage_specialist" ? run.agent_kind : undefined,
+    agentRole:
+      run.agent_role === "supervisor" ||
+      run.agent_role === "standards_specialist" ||
+      run.agent_role === "business_specialist" ||
+      run.agent_role === "architecture_specialist" ||
+      run.agent_role === "qa_specialist"
+        ? run.agent_role
+        : undefined,
     completedAt: typeof run.completed_at === "string" ? run.completed_at : undefined,
     createdAt: String(run.created_at),
+    handoffReason: typeof run.handoff_reason === "string" ? run.handoff_reason : undefined,
     id: String(run.id),
     messageId: typeof run.message_id === "string" ? run.message_id : undefined,
+    parentRunId: typeof run.parent_run_id === "string" ? run.parent_run_id : undefined,
     projectId: String(run.project_id),
     prompt: String(run.prompt),
+    routingDecision: parseJson<AgentRoutingDecision | undefined>(run.routing_decision_json, undefined),
     sessionId: typeof run.session_id === "string" ? run.session_id : undefined,
+    skillId: typeof run.skill_id === "string" ? run.skill_id : undefined,
     source: typeof run.source === "string" ? run.source : undefined,
+    stageKey:
+      run.stage_key === "standards" || run.stage_key === "business" || run.stage_key === "hla" || run.stage_key === "quality"
+        ? run.stage_key
+        : undefined,
     status: String(run.status),
     stepCount: Number(run.step_count ?? 0),
     steps: (stepStmt.all(run.id) as Array<Record<string, unknown>>).map((step) => ({
@@ -3642,6 +4361,13 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
   const selectedSection =
     currentDocument?.sections.find((section) => section.id === context.selectedSectionId) ??
     currentDocument?.sections[0];
+  const interviewProgress =
+    currentDocument && selectedSection
+      ? getStageInterviewProgress(db, projectId, {
+          documentId: currentDocument.id,
+          sectionId: selectedSection.id,
+        })
+      : undefined;
 
   return {
     activeStage,
@@ -3649,6 +4375,8 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
     attachedUploadIds: context.attachedUploadIds ?? [],
     currentDocumentId: currentDocument?.id,
     currentRole: context.currentRole ?? String(project.current_role ?? "Functional Analyst"),
+    interviewMode: context.interviewMode ?? true,
+    interviewProgress,
     opco: DEFAULT_OPCO,
     pendingProposal: context.pendingProposal,
     projectId,
@@ -3660,6 +4388,7 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
       sectionBody: selectedSection?.body,
       sectionStatus: selectedSection?.status,
       sectionTitle: selectedSection?.title,
+      interviewProgress,
       stageDocuments: stageDocuments.map((document) => ({
         id: document.id,
         sections: document.sections.map((section) => ({
@@ -3775,6 +4504,22 @@ function migrate(db: WorkbenchDb) {
       applied_at text
     );
 
+    create table if not exists stage_interview_answers (
+      id text primary key,
+      project_id text not null references projects(id) on delete cascade,
+      session_id text references chat_sessions(id) on delete set null,
+      message_id text references chat_messages(id) on delete set null,
+      field_id text not null,
+      stage_key text not null,
+      document_id text not null,
+      section_id text not null,
+      answer_text text not null,
+      actor_role text not null,
+      created_at text not null,
+      updated_at text not null,
+      unique(project_id, document_id, section_id, field_id)
+    );
+
     create table if not exists uploads (
       id text primary key,
       project_id text not null references projects(id) on delete cascade,
@@ -3783,6 +4528,9 @@ function migrate(db: WorkbenchDb) {
       size integer not null,
       local_path text not null,
       indexing_status text not null,
+      extracted_text text,
+      text_extraction_status text not null default 'pending',
+      text_extraction_error text,
       openai_file_id text,
       openai_vector_store_id text,
       error text,
@@ -4104,10 +4852,17 @@ function migrate(db: WorkbenchDb) {
       project_id text not null references projects(id) on delete cascade,
       session_id text,
       message_id text,
+      parent_run_id text references agent_runs(id) on delete cascade,
       prompt text not null,
       status text not null,
       source text,
       step_count integer not null default 0,
+      agent_role text,
+      agent_kind text,
+      stage_key text,
+      skill_id text,
+      routing_decision_json text,
+      handoff_reason text,
       created_at text not null,
       completed_at text
     );
@@ -4168,6 +4923,16 @@ function migrate(db: WorkbenchDb) {
   ensureColumn(db, "section_visuals", "ado_sync_status", "text not null default 'not posted'");
   ensureColumn(db, "audit_events", "actor_user_id", "text");
   ensureColumn(db, "audit_events", "actor_name", "text");
+  ensureColumn(db, "agent_runs", "parent_run_id", "text references agent_runs(id) on delete cascade");
+  ensureColumn(db, "agent_runs", "agent_role", "text");
+  ensureColumn(db, "agent_runs", "agent_kind", "text");
+  ensureColumn(db, "agent_runs", "stage_key", "text");
+  ensureColumn(db, "agent_runs", "skill_id", "text");
+  ensureColumn(db, "agent_runs", "routing_decision_json", "text");
+  ensureColumn(db, "agent_runs", "handoff_reason", "text");
+  ensureColumn(db, "uploads", "extracted_text", "text");
+  ensureColumn(db, "uploads", "text_extraction_status", "text not null default 'pending'");
+  ensureColumn(db, "uploads", "text_extraction_error", "text");
 }
 
 function seedDefaultProject(db: WorkbenchDb) {
@@ -5591,6 +6356,23 @@ function mapActionRow(row: Record<string, unknown>): ProposedAction {
     status: row.status as ActionStatus,
     title: String(row.title),
     type: row.type as ProposedAction["type"],
+  };
+}
+
+function mapStageInterviewAnswerRow(row: Record<string, unknown>): StageInterviewAnswer {
+  return {
+    actorRole: String(row.actor_role ?? "Functional Analyst"),
+    answer: String(row.answer_text ?? ""),
+    createdAt: String(row.created_at),
+    documentId: String(row.document_id),
+    fieldId: String(row.field_id),
+    id: String(row.id),
+    messageId: typeof row.message_id === "string" ? row.message_id : undefined,
+    projectId: String(row.project_id),
+    sectionId: String(row.section_id),
+    sessionId: typeof row.session_id === "string" ? row.session_id : undefined,
+    stageKey: row.stage_key as StageKey,
+    updatedAt: String(row.updated_at),
   };
 }
 

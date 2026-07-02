@@ -2,7 +2,7 @@ import type OpenAI from "openai";
 import type { WorkbenchDb } from "../db.js";
 import type { ChatContext } from "../types.js";
 import { assistantAnswerResponseFormat } from "./schema.js";
-import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "./tools.js";
+import { executeAgentTool, getAgentToolDefinitions } from "./tools.js";
 
 const MAX_TOOL_ROUNDS = Number(process.env.AGENT_MAX_TOOL_ROUNDS ?? 4);
 const MAX_TOOL_CALLS = Number(process.env.AGENT_MAX_TOOL_CALLS ?? 8);
@@ -43,6 +43,7 @@ function summarizeToolArgs(name: string, argsJson: string): string | undefined {
 }
 
 export type AgentLoopParams = {
+  allowedToolNames?: string[];
   client: OpenAI;
   context: ChatContext;
   imageInputs: ImageInput[];
@@ -65,7 +66,8 @@ export async function runAgentLoop(
   params: AgentLoopParams,
   hooks: { onDelta: (delta: string) => void; onToolEvent?: (event: AgentToolEvent) => void },
 ): Promise<AgentLoopResult> {
-  const { client, context, imageInputs, model, prompt, systemPrompt, vectorStoreIds } = params;
+  const { allowedToolNames, client, context, imageInputs, model, prompt, systemPrompt, vectorStoreIds } = params;
+  const agentToolDefinitions = getAgentToolDefinitions(allowedToolNames);
   const fileSearchTools = vectorStoreIds?.length
     ? [{ type: "file_search" as const, vector_store_ids: vectorStoreIds }]
     : [];
@@ -82,7 +84,7 @@ export async function runAgentLoop(
     // On the final round, drop the function tools so the model is forced to answer.
     const tools = isLastRound
       ? fileSearchTools
-      : [...AGENT_TOOL_DEFINITIONS, ...fileSearchTools];
+      : [...agentToolDefinitions, ...fileSearchTools];
 
     const stream = await client.responses.stream({
       input: input as never,

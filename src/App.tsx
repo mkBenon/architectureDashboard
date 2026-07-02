@@ -18,6 +18,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   ChevronDown,
+  Clock3,
   Columns3,
   Database,
   Download,
@@ -32,6 +33,7 @@ import {
   ShieldAlert,
   Library,
   Link2,
+  LoaderCircle,
   MessageSquareText,
   Moon,
   Network,
@@ -60,6 +62,7 @@ import {
 import QaWorkbench from "./QaWorkbench";
 
 type StageKey = "standards" | "business" | "hla" | "quality";
+type WorkspaceMode = "assistant" | "document" | "ado" | "actions" | "references" | "monitors" | "settings";
 type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
 type QualityState = "pass" | "warn" | "open";
 type ThemeMode = "light" | "dark";
@@ -69,6 +72,65 @@ type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering
 type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
 
 type AssistantSource = "model" | "fallback";
+
+type ProcessKind =
+  | "chat_streaming"
+  | "uploading"
+  | "indexing_document"
+  | "extracting_document"
+  | "creating_proposal"
+  | "rendering_diagram"
+  | "applying_action"
+  | "syncing_ado"
+  | "waiting_for_human"
+  | "error";
+type ProcessStatus = "running" | "waiting" | "success" | "error";
+type ProcessStep = {
+  label: string;
+  status: "done" | "active" | "pending" | "error";
+};
+type ProcessResult = {
+  at: string;
+  detail: string;
+  id: string;
+  kind: ProcessKind;
+  label: string;
+  status: "success" | "error";
+};
+type ActiveProcess = {
+  detail: string;
+  id: string;
+  kind: ProcessKind;
+  label: string;
+  next?: string;
+  progress?: number;
+  status: ProcessStatus;
+  steps: ProcessStep[];
+};
+type StageJourneyStatus = "Not started" | "In progress" | "Ready for review" | "Blocked" | "Approved";
+const READINESS_STATUS_LABELS: Record<
+  "not_started" | "in_progress" | "blocked" | "ready_for_review" | "approved",
+  StageJourneyStatus
+> = {
+  approved: "Approved",
+  blocked: "Blocked",
+  in_progress: "In progress",
+  not_started: "Not started",
+  ready_for_review: "Ready for review",
+};
+type ReplyContext =
+  | {
+      actionId?: string;
+      documentId: string;
+      fieldId?: string;
+      kind: "clarification" | "interview_field";
+      label: string;
+      question?: string;
+      sectionId: string;
+      stageKey: StageKey;
+      suggestions?: string[];
+    }
+  | { kind: "normal"; label?: string };
 
 type AgentStepView = {
   detail?: string;
@@ -108,6 +170,31 @@ type MonitorFinding = {
   type: string;
 };
 
+type StageReadinessBlocker = {
+  documentId?: string;
+  kind: string;
+  message: string;
+  sectionId?: string;
+  severity: "info" | "warning" | "critical";
+};
+
+type StageReadiness = {
+  approvedSectionCount: number;
+  blockers: StageReadinessBlocker[];
+  clarificationPending: boolean;
+  pendingActionCount: number;
+  sectionCount: number;
+  sectionsWithContentCount: number;
+  stageKey: StageKey;
+  status: "not_started" | "in_progress" | "blocked" | "ready_for_review" | "approved";
+};
+
+type ProjectReadiness = {
+  generatedAt: string;
+  projectId: string;
+  stages: Record<StageKey, StageReadiness>;
+};
+
 type WorkbenchLiveEvent = {
   at?: string;
   data?: { action?: ProposedAction; finding?: MonitorFinding };
@@ -139,6 +226,76 @@ type UploadedDocument = {
   uploadId?: string;
 };
 
+type StageInterviewEvidenceType =
+  | "standard"
+  | "requirement"
+  | "acceptance_criteria"
+  | "architecture_decision"
+  | "risk"
+  | "api_contract"
+  | "test_evidence"
+  | "approval_evidence";
+
+type StageInterviewField = {
+  documentId: string;
+  evidenceType: StageInterviewEvidenceType;
+  fieldId: string;
+  label: string;
+  question: string;
+  required: boolean;
+  sectionId: string;
+  stageKey: StageKey;
+};
+
+type StageInterviewAnswer = {
+  actorRole: string;
+  answer: string;
+  createdAt: string;
+  documentId: string;
+  fieldId: string;
+  id: string;
+  messageId?: string;
+  projectId: string;
+  sectionId: string;
+  sessionId?: string;
+  stageKey: StageKey;
+  updatedAt: string;
+};
+
+type StageInterviewReusedAnswer = StageInterviewAnswer & {
+  reuseReason: string;
+  sourceFieldId: string;
+  sourceSectionId: string;
+  sourceSectionTitle?: string;
+  targetFieldId: string;
+};
+
+type StageInterviewFieldProgress = StageInterviewField & {
+  answer?: StageInterviewAnswer;
+  answered: boolean;
+  effectiveAnswered?: boolean;
+  reusedAnswer?: StageInterviewReusedAnswer;
+};
+
+type StageInterviewProgress = {
+  answeredCount: number;
+  answeredRequiredCount: number;
+  capturedAnswers: StageInterviewAnswer[];
+  documentId: string;
+  effectiveAnsweredRequiredCount?: number;
+  effectiveCapturedAnswers?: Array<StageInterviewAnswer | StageInterviewReusedAnswer>;
+  effectiveNextMissingField?: StageInterviewField;
+  effectiveReady?: boolean;
+  fields: StageInterviewFieldProgress[];
+  nextMissingField?: StageInterviewField;
+  optionalCount: number;
+  ready: boolean;
+  requiredCount: number;
+  reusedAnswers?: StageInterviewReusedAnswer[];
+  sectionId: string;
+  stageKey: StageKey;
+};
+
 type StandardsDocumentCategory = "templates" | "patterns";
 
 type StandardsDocument = {
@@ -166,6 +323,25 @@ type ProposedAction = {
     citations?: string[];
     comment?: string;
     confidence?: number;
+    clarification?: {
+      answerMessageId?: string;
+      answeredAt?: string;
+      answeredByRole?: string;
+      answerText?: string;
+      blocking: boolean;
+      originalPrompt: string;
+      questions: string[];
+      requiredEvidence: string[];
+      resumedActionId?: string;
+      status: "waiting_for_answer" | "answered";
+    };
+    clarificationSource?: {
+      actionId: string;
+      answerText: string;
+      originalPrompt: string;
+      questions: string[];
+      requiredEvidence: string[];
+    };
     policy?: {
       contentClass: string;
       disposition: "auto_apply" | "propose" | "block";
@@ -204,10 +380,17 @@ type ProposedAction = {
       | "architecture_governance"
       | "qa_governance"
       | "external_item_update";
+    interviewSource?: {
+      answerIds: string[];
+      answeredFieldIds: string[];
+      readyAt: string;
+      reusedAnswerIds?: string[];
+    };
     paragraph?: string;
     bddDrafts?: BddDraft[];
     previewMode?: "replace" | "append" | "rewrite" | "create" | "update";
     sectionId?: string;
+    sectionTitle?: string;
     sourceReferences?: ReferenceMaterial[];
     status?: SectionStatus;
     targetDocumentId?: string;
@@ -229,6 +412,12 @@ type ProposedAction = {
     };
     visualDrafts?: SectionVisualDraft[];
     bmadSource?: BmadSourceMetadata;
+    agentSource?: {
+      agentRole: string;
+      handoffReason?: string;
+      skillId: string;
+      stageKey: StageKey;
+    };
   };
   projectId?: string;
   rationale: string;
@@ -486,6 +675,20 @@ type LocalProject = {
   wiki_name?: string;
   updated_at?: string;
   wiki_web_url?: string;
+};
+
+type WorkbenchSnapshot = {
+  documents?: DocumentConfig[];
+  governedActions?: ProposedAction[];
+  interviewProgress?: StageInterviewProgress[];
+  pendingActions?: ProposedAction[];
+  project?: LocalProject;
+  referenceMaterials?: ReferenceMaterial[];
+  remoteRefs?: AdoRemoteRefs;
+  sectionReferences?: SectionReference[];
+  sectionVersions?: SectionVersion[];
+  standardsDocuments?: StandardsDocument[];
+  traceabilityMap?: TraceabilityMap;
 };
 
 type Section = {
@@ -1648,6 +1851,7 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState(
     () => initialUrlState.project ?? readStoredString(uiPreferenceKeys.activeProjectId, "default"),
   );
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("assistant");
   const [backendProjectId, setBackendProjectId] = useState(activeProjectId);
   const [backendReady, setBackendReady] = useState(false);
   const [chatSessionId, setChatSessionId] = useState("");
@@ -1655,12 +1859,19 @@ function App() {
   const [governanceMessage, setGovernanceMessage] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [activeLocalProcess, setActiveLocalProcess] = useState<ActiveProcess | undefined>();
+  const [processHistory, setProcessHistory] = useState<ProcessResult[]>([]);
+  const [activeReplyContext, setActiveReplyContext] = useState<ReplyContext>({ kind: "normal" });
+  const [busyActionIds, setBusyActionIds] = useState<Set<string>>(new Set());
+  const [renderingVisualIds, setRenderingVisualIds] = useState<Set<string>>(new Set());
   const [collapsedDraftIds, setCollapsedDraftIds] = useState<Set<string>>(new Set());
   const [governedActions, setGovernedActions] = useState<ProposedAction[]>([]);
+  const [interviewProgress, setInterviewProgress] = useState<StageInterviewProgress[]>([]);
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [inboxActions, setInboxActions] = useState<InboxActionItem[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [monitorFindings, setMonitorFindings] = useState<MonitorFinding[]>([]);
+  const [projectReadiness, setProjectReadiness] = useState<ProjectReadiness | undefined>(undefined);
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [monitorScanning, setMonitorScanning] = useState(false);
   const [brsCompleteness, setBrsCompleteness] = useState<BrsCompleteness | undefined>();
@@ -1728,6 +1939,7 @@ function App() {
     nodes: [],
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const assistantTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 1,
@@ -1825,6 +2037,194 @@ function App() {
     ...(adoRemoteRefs.testRuns ?? []),
     ...(adoRemoteRefs.bugs ?? []),
   ].filter((ref) => ref.localId === `${currentDocument.id}:${selectedSection.id}` || ref.localId === currentDocument.id);
+  const selectedInterviewProgress = interviewProgress.find(
+    (progress) =>
+      (progress.documentId === currentDocument.id ||
+        logicalArtifactId(progress.documentId) === logicalArtifactId(currentDocument.id)) &&
+      progress.sectionId === selectedSection.id,
+  );
+  const pendingClarificationActions = visiblePendingActions.filter(
+    (action) =>
+      action.status === "pending" &&
+      isClarificationAction(action) &&
+      action.payload.clarification?.status !== "answered",
+  );
+  const visibleClarificationActions = pendingClarificationActions.filter(
+    (action) => !clarificationCoveredByEffectiveContext(action, interviewProgress),
+  );
+  const blockingClarificationActions = pendingClarificationActions.filter((action) =>
+    clarificationStillNeedsAnswer(action, visiblePendingActions, interviewProgress),
+  );
+  const activeContextClarification =
+    activeReplyContext.kind === "clarification" && activeReplyContext.actionId
+      ? visibleClarificationActions.find((action) => action.id === activeReplyContext.actionId)
+      : undefined;
+  const selectedSectionOpenClarification = visibleClarificationActions.find(
+    (action) => getActionDocumentId(action) === currentDocument.id && getActionSectionId(action) === selectedSection.id,
+  );
+  const activeStageOpenClarification = visibleClarificationActions.find((action) =>
+    actionTargetsStage(action, activeStage, documentsByStageState),
+  );
+  const visibleAssistantQuestion =
+    activeContextClarification ?? selectedSectionOpenClarification ?? activeStageOpenClarification;
+  const selectedSectionClarification = blockingClarificationActions.find(
+    (action) => getActionDocumentId(action) === currentDocument.id && getActionSectionId(action) === selectedSection.id,
+  );
+  const activeContextBlockingClarification =
+    activeContextClarification &&
+    clarificationStillNeedsAnswer(activeContextClarification, visiblePendingActions, interviewProgress)
+      ? activeContextClarification
+      : undefined;
+  const activeClarification =
+    activeContextBlockingClarification ?? selectedSectionClarification ?? blockingClarificationActions[0];
+  const activeClarificationQuestions = activeClarification?.payload.clarification?.questions ?? [];
+  const effectiveAnsweredRequiredCount =
+    selectedInterviewProgress?.effectiveAnsweredRequiredCount ?? selectedInterviewProgress?.answeredRequiredCount ?? 0;
+  const effectiveNextMissingField =
+    selectedInterviewProgress?.effectiveNextMissingField ?? selectedInterviewProgress?.nextMissingField;
+  const effectiveReady = selectedInterviewProgress?.effectiveReady ?? selectedInterviewProgress?.ready;
+  const interviewCompletion = selectedInterviewProgress?.requiredCount
+    ? Math.round((effectiveAnsweredRequiredCount / selectedInterviewProgress.requiredCount) * 100)
+    : completion;
+  const activeInterviewQuestion =
+    activeClarificationQuestions[0] ??
+    effectiveNextMissingField?.question ??
+    (effectiveReady
+      ? `I have enough captured inputs for ${selectedSection.title}. I can draft a governed proposal for review.`
+      : stageIntro(activeStage));
+  const composerReplyContext: ReplyContext =
+    activeReplyContext.kind !== "normal"
+      ? activeReplyContext
+      : workspaceMode === "assistant" && effectiveNextMissingField
+        ? {
+            documentId: currentDocument.id,
+            fieldId: effectiveNextMissingField.fieldId,
+            kind: "interview_field",
+            label: `Answering question: ${selectedSection.title}`,
+            question: effectiveNextMissingField.question,
+            sectionId: selectedSection.id,
+            stageKey: activeStage,
+            suggestions: buildInterviewAnswerSuggestions(effectiveNextMissingField, selectedSection.title),
+          }
+        : { kind: "normal" };
+  const composerQuestionSuggestions =
+    composerReplyContext.kind === "normal" ? [] : (composerReplyContext.suggestions ?? []);
+  const applyComposerSuggestion = (suggestion: string) => {
+    setDraftMessage(suggestion);
+    window.setTimeout(() => assistantTextareaRef.current?.focus(), 0);
+  };
+  const waitingClarification = activeClarification;
+  const stageJourneyStatuses = useMemo(() => {
+    const clientDerived = buildStageJourneyStatuses({
+      documentsByStageState,
+      interviewProgress,
+      monitorFindings,
+      pendingActions,
+      sectionStatuses,
+    });
+    // The server readiness endpoint is the governed source of truth: it folds
+    // in BRS completeness, coverage, QA gaps, and pending clarifications. The
+    // client derivation stays as the fallback until readiness has loaded.
+    if (projectReadiness?.projectId !== backendProjectId) {
+      return clientDerived;
+    }
+    return stages.reduce(
+      (accumulator, stage) => {
+        const serverStatus = projectReadiness.stages[stage.key]?.status;
+        accumulator[stage.key] = serverStatus
+          ? READINESS_STATUS_LABELS[serverStatus]
+          : clientDerived[stage.key];
+        return accumulator;
+      },
+      {} as Record<StageKey, StageJourneyStatus>,
+    );
+  }, [
+    backendProjectId,
+    documentsByStageState,
+    interviewProgress,
+    monitorFindings,
+    pendingActions,
+    projectReadiness,
+    sectionStatuses,
+  ]);
+  const stageBlockerSummaries = useMemo(() => {
+    const summaries = {} as Record<StageKey, string>;
+    for (const stage of stages) {
+      const readiness = projectReadiness?.projectId === backendProjectId
+        ? projectReadiness.stages[stage.key]
+        : undefined;
+      if (!readiness || readiness.blockers.length === 0) {
+        summaries[stage.key] = "";
+        continue;
+      }
+      summaries[stage.key] = readiness.blockers
+        .slice(0, 4)
+        .map((blocker) => `• ${blocker.message}`)
+        .join("\n");
+    }
+    return summaries;
+  }, [backendProjectId, projectReadiness]);
+  const activeStageReadinessBlockers = useMemo(() => {
+    const readiness =
+      projectReadiness?.projectId === backendProjectId ? projectReadiness.stages[activeStage] : undefined;
+    if (!readiness) {
+      return [];
+    }
+    // BRS gaps and FRS coverage already render as dedicated alignment banners;
+    // repeat only what has no surface of its own (clarifications, QA gaps, …).
+    const alreadySurfaced = new Set(["brs_gap", "uncovered_br"]);
+    return readiness.blockers.filter((blocker) => !alreadySurfaced.has(blocker.kind));
+  }, [activeStage, backendProjectId, projectReadiness]);
+  const activeProcess = useMemo(
+    () =>
+      activeLocalProcess ??
+      deriveActiveProcess({
+        activeStage,
+        activeStageConfig,
+        adoBusyAction,
+        governanceMessage,
+        isStreaming,
+        monitorScanning,
+        projectBusyAction,
+        selectedSection,
+        triagingActionIds,
+        uploadedDocuments,
+        waitingClarification,
+      }),
+    [
+      activeLocalProcess,
+      activeStage,
+      activeStageConfig,
+      adoBusyAction,
+      governanceMessage,
+      isStreaming,
+      monitorScanning,
+      projectBusyAction,
+      selectedSection,
+      triagingActionIds,
+      uploadedDocuments,
+      waitingClarification,
+    ],
+  );
+
+  const pushProcessResult = (
+    kind: ProcessKind,
+    label: string,
+    status: "success" | "error",
+    detail: string,
+  ) => {
+    setProcessHistory((current) => [
+      {
+        at: new Date().toISOString(),
+        detail,
+        id: `${kind}-${Date.now()}`,
+        kind,
+        label,
+        status,
+      },
+      ...current,
+    ].slice(0, 3));
+  };
 
   const loadLocalProjects = async () => {
     try {
@@ -1859,6 +2259,18 @@ function App() {
       }
     } catch {
       // Monitor findings are advisory; ignore transient failures.
+    }
+  };
+
+  const loadProjectReadiness = async (projectId: string) => {
+    try {
+      const response = await fetch(`/api/projects/${projectId}/readiness`);
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setProjectReadiness(result.readiness as ProjectReadiness);
+      }
+    } catch {
+      // Readiness is advisory; the client-side derivation remains the fallback.
     }
   };
 
@@ -1917,7 +2329,9 @@ function App() {
         text: stageIntro(activeStage),
       },
     ]);
+    setInterviewProgress([]);
     setPendingActions([]);
+    setProjectReadiness(undefined);
     setUploadedDocuments([]);
     setAdoRemoteRefs({ wikiPages: [], workItems: [] });
     setAdoPreview(undefined);
@@ -2032,52 +2446,7 @@ function App() {
           return;
         }
 
-        if (result.project?.id) {
-          setBackendProjectId(String(result.project.id));
-          writeStoredPreference(uiPreferenceKeys.activeProjectId, String(result.project.id));
-        }
-        if (result.project) {
-          const project = result.project as LocalProject;
-          setCurrentProject(project);
-          setLocalProjects((current) => {
-            const remaining = current.filter((item) => item.id !== project.id);
-            return [project, ...remaining].sort((left, right) =>
-              String(right.updated_at ?? right.created_at ?? "").localeCompare(String(left.updated_at ?? left.created_at ?? "")),
-            );
-          });
-        }
-        if (result.project?.current_role) {
-          setCurrentRole(String(result.project.current_role));
-        }
-        setAdoOrganizationUrl(String(result.project?.ado_org_url ?? ""));
-        setAdoProjectReference(String(result.project?.ado_project_reference ?? result.project?.name ?? ""));
-        if (result.project?.sync_status && result.project.sync_status !== "local") {
-          setAdoStatus(String(result.project.sync_status) as AdoSyncStatus);
-        } else {
-          setAdoStatus("unlinked");
-        }
-        setAdoRemoteRefs(normalizeRemoteRefs(result.remoteRefs, result.project));
-
-        const loadedDocuments = buildDocumentsByStageFromSnapshot((result.documents ?? []) as DocumentConfig[]);
-        setDocumentsByStageState(loadedDocuments);
-        setSectionStatuses(buildSectionStatusesForDocuments(loadedDocuments));
-        setSectionBodies(buildSectionBodiesForDocuments(loadedDocuments));
-        setSectionVisuals(buildSectionVisualsForDocuments(loadedDocuments));
-        setSectionSyncStatuses({});
-        applyWorkbenchDocuments(result.documents ?? []);
-        setGovernedActions((result.governedActions ?? result.pendingActions ?? []) as ProposedAction[]);
-        setPendingActions((result.pendingActions ?? []) as ProposedAction[]);
-        setReferenceMaterials((result.referenceMaterials ?? []) as ReferenceMaterial[]);
-        setSectionReferences((result.sectionReferences ?? []) as SectionReference[]);
-        setSectionVersions((result.sectionVersions ?? []) as SectionVersion[]);
-        setStandardsDocuments((result.standardsDocuments ?? []) as StandardsDocument[]);
-        setTraceabilityMap(
-          (result.traceabilityMap as TraceabilityMap | undefined) ?? {
-            blockers: [],
-            links: [],
-            nodes: [],
-          },
-        );
+        applyWorkbenchSnapshot(result as WorkbenchSnapshot);
         if (pendingPulledAdoImport?.projectId === String(result.project?.id ?? "")) {
           setAdoImportedDrafts(pendingPulledAdoImport.importedDrafts);
           setAdoMessage(pendingPulledAdoImport.message);
@@ -2108,6 +2477,7 @@ function App() {
 
     void loadInbox();
     void loadMonitorFindings(backendProjectId);
+    void loadProjectReadiness(backendProjectId);
     let inboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleInboxRefresh = () => {
       clearTimeout(inboxRefreshTimer);
@@ -2117,6 +2487,11 @@ function App() {
     const scheduleMonitorRefresh = () => {
       clearTimeout(monitorRefreshTimer);
       monitorRefreshTimer = setTimeout(() => void loadMonitorFindings(backendProjectId), 250);
+    };
+    let readinessRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleReadinessRefresh = () => {
+      clearTimeout(readinessRefreshTimer);
+      readinessRefreshTimer = setTimeout(() => void loadProjectReadiness(backendProjectId), 400);
     };
 
     const source = new EventSource("/api/events");
@@ -2131,6 +2506,7 @@ function App() {
       if (event.type === "monitor.finding") {
         if (event.projectId === backendProjectId) {
           scheduleMonitorRefresh();
+          scheduleReadinessRefresh();
           const finding = event.data?.finding;
           if (finding && finding.severity !== "info") {
             setGovernanceMessage(`Monitor: ${finding.title}`);
@@ -2145,6 +2521,9 @@ function App() {
       }
 
       scheduleInboxRefresh();
+      if (event.projectId === backendProjectId) {
+        scheduleReadinessRefresh();
+      }
       const isCurrentScope =
         event.projectId === backendProjectId || event.projectId === GLOBAL_STANDARDS_PROJECT_ID;
       if (!isCurrentScope) {
@@ -2155,6 +2534,10 @@ function App() {
         setPendingActions((current) => [action, ...current.filter((item) => item.id !== action.id)]);
         if (event.type === "action.created" && action.payload?.webhookSource) {
           setGovernanceMessage(`New pending action from ADO webhook: ${action.title}`);
+        } else if (event.type === "action.created" && isClarificationAction(action)) {
+          setRightRailCollapsed(false);
+          setActiveRailTab("Actions");
+          setGovernanceMessage("The agent needs clarification before drafting. Answer in chat to resume.");
         }
       } else {
         setPendingActions((current) => current.filter((item) => item.id !== action.id));
@@ -2169,6 +2552,7 @@ function App() {
     return () => {
       clearTimeout(inboxRefreshTimer);
       clearTimeout(monitorRefreshTimer);
+      clearTimeout(readinessRefreshTimer);
       source.removeEventListener("workbench", handleWorkbenchEvent);
       source.close();
     };
@@ -2290,7 +2674,7 @@ function App() {
             {
               id: Date.now(),
               role: "assistant",
-              text: `${stageIntro(activeStage)} I am currently focused on ${currentDocument.type} / ${selectedSection.title}.`,
+              text: activeInterviewQuestion,
             },
           ]);
         }
@@ -2307,6 +2691,7 @@ function App() {
   }, [
     activeStage,
     activeStageConfig.title,
+    activeInterviewQuestion,
     backendProjectId,
     backendReady,
     currentDocument.id,
@@ -2379,6 +2764,65 @@ function App() {
       }
       return next;
     });
+  };
+
+  const applyWorkbenchSnapshot = (snapshot: WorkbenchSnapshot) => {
+    if (snapshot.project?.id) {
+      setBackendProjectId(String(snapshot.project.id));
+      writeStoredPreference(uiPreferenceKeys.activeProjectId, String(snapshot.project.id));
+    }
+    if (snapshot.project) {
+      const project = snapshot.project;
+      setCurrentProject(project);
+      setLocalProjects((current) => {
+        const remaining = current.filter((item) => item.id !== project.id);
+        return [project, ...remaining].sort((left, right) =>
+          String(right.updated_at ?? right.created_at ?? "").localeCompare(String(left.updated_at ?? left.created_at ?? "")),
+        );
+      });
+    }
+    if (snapshot.project?.current_role) {
+      setCurrentRole(String(snapshot.project.current_role));
+    }
+    setAdoOrganizationUrl(String(snapshot.project?.ado_org_url ?? ""));
+    setAdoProjectReference(String(snapshot.project?.ado_project_reference ?? snapshot.project?.name ?? ""));
+    if (snapshot.project?.sync_status && snapshot.project.sync_status !== "local") {
+      setAdoStatus(String(snapshot.project.sync_status) as AdoSyncStatus);
+    } else {
+      setAdoStatus("unlinked");
+    }
+    setAdoRemoteRefs(normalizeRemoteRefs(snapshot.remoteRefs, snapshot.project as Record<string, unknown> | undefined));
+
+    const loadedDocuments = buildDocumentsByStageFromSnapshot((snapshot.documents ?? []) as DocumentConfig[]);
+    setDocumentsByStageState(loadedDocuments);
+    setSectionStatuses(buildSectionStatusesForDocuments(loadedDocuments));
+    setSectionBodies(buildSectionBodiesForDocuments(loadedDocuments));
+    setSectionVisuals(buildSectionVisualsForDocuments(loadedDocuments));
+    setSectionSyncStatuses({});
+    applyWorkbenchDocuments(snapshot.documents ?? []);
+    setGovernedActions((snapshot.governedActions ?? snapshot.pendingActions ?? []) as ProposedAction[]);
+    setInterviewProgress((snapshot.interviewProgress ?? []) as StageInterviewProgress[]);
+    setPendingActions((snapshot.pendingActions ?? []) as ProposedAction[]);
+    setReferenceMaterials((snapshot.referenceMaterials ?? []) as ReferenceMaterial[]);
+    setSectionReferences((snapshot.sectionReferences ?? []) as SectionReference[]);
+    setSectionVersions((snapshot.sectionVersions ?? []) as SectionVersion[]);
+    setStandardsDocuments((snapshot.standardsDocuments ?? []) as StandardsDocument[]);
+    setTraceabilityMap(
+      (snapshot.traceabilityMap as TraceabilityMap | undefined) ?? {
+        blockers: [],
+        links: [],
+        nodes: [],
+      },
+    );
+  };
+
+  const reloadWorkbenchSnapshot = async () => {
+    const response = await fetch(`/api/projects/${backendProjectId}/workbench`);
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Workbench refresh failed.");
+    }
+    applyWorkbenchSnapshot(result as WorkbenchSnapshot);
   };
 
   const refreshWorkbenchMetadata = async () => {
@@ -2507,6 +2951,59 @@ function App() {
     }
   };
 
+  const clearDownstreamStageContent = async () => {
+    const projectName = currentProject?.name ?? "this project";
+    const confirmed = window.confirm(
+      `Clear Stages 2, 3, and 4 for "${projectName}"?\n\nThis clears BRS/FRS/API, HLA, QA document content, diagrams, approvals, publish status, QA artifacts, API contract state, traceability links, downstream chat/proposal history, work-item webhook state, monitor findings, imported drafts, and non-standards uploads. Stage 1 standards, project metadata, audit history, and ADO project linkage are kept.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setProjectBusyAction("clear-stages");
+    setProjectMessage("");
+    try {
+      const response = await fetch(`/api/projects/${backendProjectId}/stage-content/clear`, {
+        body: JSON.stringify({ actorRole: currentRole }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not clear downstream stage content.");
+      }
+      applyWorkbenchSnapshot(result.workbench as WorkbenchSnapshot);
+      setActiveStage("business");
+      setWorkspaceMode("assistant");
+      setProjectSwitcherOpen(false);
+      setChatSessionId("");
+      setMessages([
+        {
+          id: Date.now(),
+          role: "assistant",
+          text: stageIntro("business"),
+        },
+      ]);
+      setDraftMessage("");
+      setUploadedDocuments([]);
+      setAdoImportedDrafts([]);
+      setAdoPreview(undefined);
+      setAdoPublishResult(undefined);
+      setMonitorFindings([]);
+      setBrsCompleteness(undefined);
+      setBrsFrsCoverage(undefined);
+      setProjectMessage(
+        `Cleared Stages 2-4: ${result.sectionsCleared ?? 0} sections, ${result.qaArtifactsCleared ?? 0} QA artifacts, ${result.governedActionsCleared ?? result.pendingActionsCleared ?? 0} governed actions, ${result.uploadsCleared ?? 0} upload(s).`,
+      );
+      setGovernanceMessage("Stages 2, 3, and 4 were reset. Stage 1 standards, project metadata, audit history, and ADO project linkage were kept.");
+      window.dispatchEvent(new CustomEvent("qa-workbench-refresh"));
+    } catch (error) {
+      setProjectMessage(error instanceof Error ? error.message : "Could not clear downstream stage content.");
+    } finally {
+      setProjectBusyAction("");
+    }
+  };
+
   const updateCurrentRole = (role: string) => {
     setCurrentRole(role);
     void fetch(`/api/projects/${backendProjectId}`, {
@@ -2528,8 +3025,14 @@ function App() {
       });
   };
 
-  const addPrompt = (prompt: string, attachments: UploadedDocument[] = []) => {
-    void sendPromptToBackend(prompt, attachments);
+  const addPrompt = (
+    prompt: string,
+    attachments: UploadedDocument[] = [],
+    options: { clarificationActionId?: string; interviewMode?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
+    target?: { documentId: string; sectionId: string; stageKey: StageKey },
+  ) => {
+    setWorkspaceMode("assistant");
+    void sendPromptToBackend(prompt, attachments, target, options);
   };
 
   const attachReferenceToSection = async (reference: ReferenceMaterial) => {
@@ -2571,6 +3074,7 @@ function App() {
 
   const openInboxAction = (action: InboxActionItem) => {
     setInboxOpen(false);
+    setWorkspaceMode("actions");
     const documentId = getActionDocumentId(action);
     const sectionId = getActionSectionId(action);
     const targetProjectId =
@@ -2598,10 +3102,25 @@ function App() {
     if (!trimmedMessage && uploadedDocuments.length === 0) {
       return;
     }
+    const replyContext = composerReplyContext;
+    const target =
+      replyContext.kind === "normal"
+        ? undefined
+        : {
+            documentId: replyContext.documentId,
+            sectionId: replyContext.sectionId,
+            stageKey: replyContext.stageKey,
+          };
 
     addPrompt(
       trimmedMessage || "Use the attached documents as source material for this stage.",
       uploadedDocuments,
+      {
+        clarificationActionId: replyContext.kind === "clarification" ? replyContext.actionId : undefined,
+        interviewMode: replyContext.kind === "clarification" ? false : undefined,
+        replyContextKind: replyContext.kind,
+      },
+      target,
     );
     setDraftMessage("");
     setUploadedDocuments([]);
@@ -2627,18 +3146,89 @@ function App() {
     setActiveStage(contribution.stageKey);
     setActiveDocumentId(targetDocument.id);
     setSelectedSectionId(targetSection.id);
+    setWorkspaceMode("assistant");
     setGovernanceMessage(`BMAD ${contribution.workflowName} is drafting a governed proposal.`);
-    void sendPromptToBackend(buildBmadPrompt(runtimeContribution), [], {
-      documentId: targetDocument.id,
-      sectionId: targetSection.id,
-      stageKey: contribution.stageKey,
+    void sendPromptToBackend(
+      buildBmadPrompt(runtimeContribution),
+      [],
+      {
+        documentId: targetDocument.id,
+        sectionId: targetSection.id,
+        stageKey: contribution.stageKey,
+      },
+      { interviewMode: false },
+    );
+  };
+
+  const markClarificationAnsweredLocally = (
+    actionId: string,
+    answerText: string,
+    resumedActionId?: string,
+  ) => {
+    const answeredAt = new Date().toISOString();
+    const markAnswered = (action: ProposedAction): ProposedAction => ({
+      ...action,
+      appliedAt: action.appliedAt ?? answeredAt,
+      payload: {
+        ...action.payload,
+        clarification: action.payload.clarification
+          ? {
+              ...action.payload.clarification,
+              answeredAt: action.payload.clarification.answeredAt ?? answeredAt,
+              answeredByRole: action.payload.clarification.answeredByRole ?? currentRole,
+              answerText,
+              resumedActionId: resumedActionId ?? action.payload.clarification.resumedActionId,
+              status: "answered",
+            }
+          : action.payload.clarification,
+      },
+      status: "applied",
     });
+
+    setPendingActions((current) => current.filter((item) => item.id !== actionId));
+    setGovernedActions((current) => {
+      const seed = current.length ? current : pendingActions;
+      const existing = seed.find((item) => item.id === actionId) ?? pendingActions.find((item) => item.id === actionId);
+      return existing ? upsertGovernedAction(seed, markAnswered(existing)) : current;
+    });
+  };
+
+  const createChatSessionForPrompt = async (
+    stageKey: StageKey,
+    documentId: string,
+    sectionId: string,
+  ) => {
+    const targetDocument =
+      documentsByStageState[stageKey].find((document) => document.id === documentId) ?? currentDocument;
+    const targetSection =
+      targetDocument.sections.find((section) => section.id === sectionId) ?? selectedSection;
+    const response = await fetch(`/api/projects/${backendProjectId}/chat/sessions`, {
+      body: JSON.stringify({
+        documentId,
+        sectionId,
+        stageKey,
+        title: `${stages.find((stage) => stage.key === stageKey)?.title ?? stageKey} / ${targetDocument.type} / ${targetSection.title}`,
+      }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(result.error ?? "Could not create chat session.");
+    }
+    const sessionId = String(result.session?.id ?? "");
+    if (!sessionId) {
+      throw new Error("Could not create chat session.");
+    }
+    setChatSessionId(sessionId);
+    return sessionId;
   };
 
   const sendPromptToBackend = async (
     prompt: string,
     attachments: UploadedDocument[] = [],
     target?: { documentId: string; sectionId: string; stageKey: StageKey },
+    options: { clarificationActionId?: string; interviewMode?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
   ) => {
     const userMessageId = `user-${Date.now()}`;
     const assistantMessageId = `assistant-${Date.now()}`;
@@ -2649,6 +3239,9 @@ function App() {
     const promptStageDocumentIds = new Set((documentsByStageState[promptStage] ?? []).map((document) => document.id));
     const pendingProposal = target ? undefined : selectedSectionPendingActions[0];
 
+    setWorkspaceMode("assistant");
+    setFocusMode(false);
+    setLeftPanelCollapsed(false);
     setMessages((current) => [
       ...current,
       {
@@ -2664,33 +3257,28 @@ function App() {
       },
     ]);
 
-    if (!chatSessionId) {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantMessageId
-            ? {
-                ...message,
-                text: assistantResponse(promptStage, promptText, attachments),
-              }
-            : message,
-        ),
-      );
-      return;
-    }
-
     setIsStreaming(true);
     setStreamingMessageId(assistantMessageId);
     setGovernanceMessage("");
+    let streamError: string | undefined;
+    let createdStreamAction: ProposedAction | undefined;
+
+    if (options.clarificationActionId) {
+      setGovernanceMessage("Answer received. The specialist is drafting a governed proposal.");
+    }
 
     try {
-      const response = await fetch(`/api/chat/sessions/${chatSessionId}/stream`, {
+      const effectiveSessionId = chatSessionId || (await createChatSessionForPrompt(promptStage, promptDocumentId, promptSectionId));
+      const response = await fetch(`/api/chat/sessions/${effectiveSessionId}/stream`, {
         body: JSON.stringify({
           context: {
             activeStage: promptStage,
             adoProjectReference,
             attachedUploadIds: attachments.map((document) => document.uploadId ?? document.id),
+            clarificationActionId: options.clarificationActionId,
             currentDocumentId: promptDocumentId,
             currentRole,
+            interviewMode: options.interviewMode ?? true,
             pendingProposal: pendingProposal
               ? {
                   previewMode: pendingProposal.payload.previewMode,
@@ -2738,6 +3326,17 @@ function App() {
             targetedAction,
             ...current.filter((item) => item.id !== targetedAction.id),
           ]);
+          if (isClarificationAction(targetedAction)) {
+            setRightRailCollapsed(false);
+            setActiveRailTab("Actions");
+            setGovernanceMessage("The agent needs clarification before drafting. Answer in chat to resume.");
+          } else if (options.replyContextKind === "clarification" || options.replyContextKind === "interview_field") {
+            createdStreamAction = targetedAction;
+            setRightRailCollapsed(false);
+            setActiveRailTab("Actions");
+            setGovernanceMessage("Proposal created. Review it in Actions.");
+            pushProcessResult("creating_proposal", "Proposal created - Review in Actions", "success", targetedAction.title);
+          }
         },
         onDelta: (delta) => {
           setMessages((current) =>
@@ -2752,6 +3351,9 @@ function App() {
           );
         },
         onStep: (step) => {
+          if (step.name === "stage_interview.capture") {
+            pushProcessResult("creating_proposal", "Input captured - next question ready", "success", selectedSection.title);
+          }
           setMessages((current) =>
             current.map((message) =>
               message.id === assistantMessageId
@@ -2780,18 +3382,50 @@ function App() {
           );
         },
         onError: (error) => {
+          streamError = error;
           setGovernanceMessage(error);
         },
       });
+      if (streamError) {
+        throw new Error(streamError);
+      }
+      if (options.clarificationActionId) {
+        pushProcessResult("creating_proposal", "Clarification answered - drafting proposal", "success", promptText);
+        markClarificationAnsweredLocally(options.clarificationActionId, promptText, createdStreamAction?.id);
+      }
+      if (options.replyContextKind === "clarification" && options.clarificationActionId) {
+        setActiveReplyContext((current) =>
+          current.kind === "clarification" && current.actionId === options.clarificationActionId
+            ? { kind: "normal" }
+            : current,
+        );
+      } else if (options.replyContextKind === "interview_field") {
+        setActiveReplyContext((current) => (current.kind === "interview_field" ? { kind: "normal" } : current));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Chat stream failed.";
-      setGovernanceMessage(message);
+      const staleClarification =
+        Boolean(options.clarificationActionId) &&
+        /\b(?:no longer pending|already answered|already dismissed)\b/i.test(message);
+      if (staleClarification) {
+        setActiveReplyContext((current) =>
+          current.kind === "clarification" && current.actionId === options.clarificationActionId
+            ? { kind: "normal" }
+            : current,
+        );
+        setPendingActions((current) => current.filter((item) => item.id !== options.clarificationActionId));
+        setGovernanceMessage("That clarification was already answered or dismissed. I refreshed the workbench state.");
+      } else {
+        setGovernanceMessage(message);
+      }
       setMessages((current) =>
         current.map((item) =>
           item.id === assistantMessageId
             ? {
                 ...item,
-                text: message,
+                text: staleClarification
+                  ? "That clarification was already answered or dismissed. I refreshed the workbench state."
+                  : message,
               }
             : item,
         ),
@@ -2799,6 +3433,7 @@ function App() {
     } finally {
       setIsStreaming(false);
       setStreamingMessageId(null);
+      void reloadWorkbenchSnapshot().catch(() => undefined);
     }
   };
 
@@ -2866,18 +3501,20 @@ function App() {
           ),
         );
 
-        void indexUploadedDocument(String(uploaded.id));
+        void indexUploadedDocument(String(uploaded.id), file.name);
       } catch (error) {
+        const message = error instanceof Error ? error.message : "upload failed";
         setUploadedDocuments((current) =>
           current.map((document) =>
             document.id === localId
               ? {
                   ...document,
-                  indexingStatus: error instanceof Error ? error.message : "upload failed",
+                  indexingStatus: message,
                 }
               : document,
           ),
         );
+        pushProcessResult("uploading", "Document upload failed", "error", `${file.name}: ${message}`);
       }
     }
   };
@@ -2977,7 +3614,7 @@ function App() {
     setUploadedDocuments((current) => current.filter((document) => document.id !== documentId));
   };
 
-  const indexUploadedDocument = async (uploadId: string) => {
+  const indexUploadedDocument = async (uploadId: string, documentName?: string) => {
     setUploadedDocuments((current) =>
       current.map((document) =>
         document.uploadId === uploadId || document.id === uploadId
@@ -2988,17 +3625,27 @@ function App() {
 
     const response = await fetch(`/api/uploads/${uploadId}/index`, { method: "POST" });
     const result = await readJsonResponse(response);
+    const nextStatus = response.ok
+      ? String(result.upload?.indexing_status ?? "indexed")
+      : result.error ?? "indexing failed";
     setUploadedDocuments((current) =>
       current.map((document) =>
         document.uploadId === uploadId || document.id === uploadId
           ? {
               ...document,
-              indexingStatus: response.ok
-                ? String(result.upload?.indexing_status ?? "indexed")
-                : result.error ?? "indexing failed",
+              indexingStatus: nextStatus,
             }
           : document,
       ),
+    );
+    const indexedDocument = uploadedDocuments.find(
+      (document) => document.uploadId === uploadId || document.id === uploadId,
+    );
+    pushProcessResult(
+      "indexing_document",
+      response.ok ? "Document read" : "Document indexing failed",
+      response.ok ? "success" : "error",
+      `${documentName ?? indexedDocument?.name ?? "Upload"}: ${nextStatus}`,
     );
   };
 
@@ -3171,9 +3818,12 @@ function App() {
 
     try {
       await task();
+      pushProcessResult("syncing_ado", adoBusyProcess(action).label, "success", "ADO workspace state refreshed.");
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Azure DevOps action failed.";
       setAdoStatus("error");
-      setAdoMessage(error instanceof Error ? error.message : "Azure DevOps action failed.");
+      setAdoMessage(message);
+      pushProcessResult("syncing_ado", adoBusyProcess(action).label, "error", message);
     } finally {
       setAdoBusyAction("");
     }
@@ -3386,6 +4036,19 @@ function App() {
 
   const postSelectedSectionToAdo = async () => {
     setGovernanceMessage("");
+    setActiveLocalProcess({
+      detail: selectedSection.title,
+      id: `ado-section-${currentDocument.id}-${selectedSection.id}`,
+      kind: "syncing_ado",
+      label: "Posting section to ADO",
+      next: "The section link and sync status will update when publish completes.",
+      status: "running",
+      steps: [
+        { label: "Checking section readiness", status: "done" },
+        { label: "Publishing wiki page", status: "active" },
+        { label: "Updating ADO link", status: "pending" },
+      ],
+    });
     setSectionSyncStatuses((current) => ({
       ...current,
       [currentDocument.id]: {
@@ -3440,6 +4103,7 @@ function App() {
       setAdoStatus("synced");
       setAdoMessage(`Posted ${selectedSection.title} to ${result.pagePath}.`);
       setGovernanceMessage(`Section posted to ADO: ${selectedSection.title}.`);
+      pushProcessResult("syncing_ado", "Section posted to ADO", "success", selectedSection.title);
       void refreshWorkbenchMetadata().catch(() => undefined);
     } catch (error) {
       setSectionSyncStatuses((current) => ({
@@ -3452,7 +4116,11 @@ function App() {
           },
         },
       }));
-      setGovernanceMessage(error instanceof Error ? error.message : "Section publish failed.");
+      const message = error instanceof Error ? error.message : "Section publish failed.";
+      setGovernanceMessage(message);
+      pushProcessResult("syncing_ado", "Section publish failed", "error", message);
+    } finally {
+      setActiveLocalProcess(undefined);
     }
   };
 
@@ -3514,6 +4182,21 @@ function App() {
   };
 
   const applyProposedAction = async (action: ProposedAction) => {
+    if (busyActionIds.has(action.id)) {
+      return;
+    }
+    setBusyActionIds((current) => new Set(current).add(action.id));
+    setActiveLocalProcess({
+      detail: action.title,
+      id: `apply-${action.id}`,
+      kind: "applying_action",
+      label: "Applying governed proposal",
+      next: "The document will update only if governance validation passes.",
+      status: "running",
+      steps: proposalSteps("applying"),
+    });
+
+    try {
     const response = await fetch(`/api/chat/actions/${action.id}/apply`, {
       body: JSON.stringify({
         actorRole: currentRole,
@@ -3528,6 +4211,7 @@ function App() {
     if (!response.ok) {
       const blockers = Array.isArray(result.blockers) ? ` ${result.blockers.join(" ")}` : "";
       setGovernanceMessage(`${result.error ?? "Could not apply proposed action."}${blockers}`);
+      pushProcessResult("applying_action", "Apply blocked", "error", result.error ?? "Governance validation blocked the action.");
       return;
     }
 
@@ -3580,8 +4264,29 @@ function App() {
     const appliedAction = (result.action ?? { ...action, status: "applied" }) as ProposedAction;
     setGovernedActions((current) => upsertGovernedAction(current.length ? current : pendingActions, appliedAction));
     setPendingActions((current) => current.filter((item) => item.id !== action.id));
-    setGovernanceMessage(`Applied proposal: ${action.title}`);
+    const plantUmlVisuals = updatedVisuals.filter((visual) => visual.kind === "plantuml");
+    const renderedCount = plantUmlVisuals.filter((visual) => visual.renderStatus === "rendered").length;
+    setGovernanceMessage(
+      plantUmlVisuals.length
+        ? renderedCount === plantUmlVisuals.length
+          ? `Applied proposal and rendered ${renderedCount} diagram${renderedCount === 1 ? "" : "s"}: ${action.title}`
+          : `Applied proposal. ${plantUmlVisuals.length - renderedCount} PlantUML diagram${plantUmlVisuals.length - renderedCount === 1 ? "" : "s"} still need a renderer configuration.`
+        : `Applied proposal: ${action.title}`,
+    );
+    pushProcessResult("applying_action", "Applied proposal", "success", action.title);
     void refreshWorkbenchMetadata().catch(() => undefined);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not apply proposed action.";
+      setGovernanceMessage(message);
+      pushProcessResult("applying_action", "Apply failed", "error", message);
+    } finally {
+      setBusyActionIds((current) => {
+        const next = new Set(current);
+        next.delete(action.id);
+        return next;
+      });
+      setActiveLocalProcess(undefined);
+    }
   };
 
   const revertProposedAction = async (action: ProposedAction) => {
@@ -3626,47 +4331,117 @@ function App() {
   };
 
   const triageWebhookCommentAction = async (action: ProposedAction) => {
-    setTriagingActionIds((current) => new Set(current).add(action.id));
-    const response = await fetch(`/api/chat/actions/${action.id}/triage-comment`, {
-      body: JSON.stringify({ actorRole: currentRole }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    const result = await readJsonResponse<{ action?: ProposedAction; error?: string; generatedAction?: ProposedAction }>(response);
-
-    setTriagingActionIds((current) => {
-      const next = new Set(current);
-      next.delete(action.id);
-      return next;
-    });
-
-    if (!response.ok || !result.generatedAction) {
-      setGovernanceMessage(result.error ?? "Could not triage webhook comment.");
+    if (triagingActionIds.has(action.id)) {
       return;
     }
+    setTriagingActionIds((current) => new Set(current).add(action.id));
+    setActiveLocalProcess({
+      detail: action.title,
+      id: `triage-${action.id}`,
+      kind: "creating_proposal",
+      label: "Triaging comment with agent",
+      next: "A generated proposal will appear in Actions for review.",
+      status: "running",
+      steps: proposalSteps("drafting"),
+    });
 
-    setPendingActions((current) => [
-      result.generatedAction as ProposedAction,
-      ...current.filter((item) => item.id !== action.id && item.id !== result.generatedAction?.id),
-    ]);
-    if (result.action) {
-      setGovernedActions((current) =>
-        upsertGovernedAction(
+    try {
+      const response = await fetch(`/api/chat/actions/${action.id}/triage-comment`, {
+        body: JSON.stringify({ actorRole: currentRole }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse<{ action?: ProposedAction; error?: string; generatedAction?: ProposedAction }>(response);
+
+      if (!response.ok || !result.generatedAction) {
+        const message = result.error ?? "Could not triage webhook comment.";
+        setGovernanceMessage(message);
+        pushProcessResult("creating_proposal", "Triage failed", "error", message);
+        return;
+      }
+
+      setPendingActions((current) => [
+        result.generatedAction as ProposedAction,
+        ...current.filter((item) => item.id !== action.id && item.id !== result.generatedAction?.id),
+      ]);
+      if (result.action) {
+        setGovernedActions((current) =>
+          upsertGovernedAction(
+            upsertGovernedAction(current.length ? current : pendingActions, result.generatedAction as ProposedAction),
+            result.action as ProposedAction,
+          ),
+        );
+      } else {
+        setGovernedActions((current) =>
           upsertGovernedAction(current.length ? current : pendingActions, result.generatedAction as ProposedAction),
-          result.action as ProposedAction,
-        ),
-      );
-    } else {
-      setGovernedActions((current) =>
-        upsertGovernedAction(current.length ? current : pendingActions, result.generatedAction as ProposedAction),
-      );
+        );
+      }
+      openActionTarget(result.generatedAction as ProposedAction, { focusRail: true });
+      setGovernanceMessage(`Agent drafted proposal from comment: ${result.generatedAction.title}`);
+      pushProcessResult("creating_proposal", "Proposal created", "success", result.generatedAction.title);
+      void refreshWorkbenchMetadata().catch(() => undefined);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not triage webhook comment.";
+      setGovernanceMessage(message);
+      pushProcessResult("creating_proposal", "Triage failed", "error", message);
+    } finally {
+      setTriagingActionIds((current) => {
+        const next = new Set(current);
+        next.delete(action.id);
+        return next;
+      });
+      setActiveLocalProcess(undefined);
     }
-    openActionTarget(result.generatedAction as ProposedAction, { focusRail: true });
-    setGovernanceMessage(`Agent drafted proposal from comment: ${result.generatedAction.title}`);
-    void refreshWorkbenchMetadata().catch(() => undefined);
+  };
+
+  const answerClarificationAction = (action: ProposedAction) => {
+    const documentId = getActionDocumentId(action) ?? currentDocument.id;
+    const sectionId = getActionSectionId(action) ?? selectedSection.id;
+    const targetStage =
+      action.payload.agentSource?.stageKey ??
+      stages.find((stage) =>
+        documentsByStageState[stage.key].some(
+          (document) => document.id === documentId || logicalArtifactId(document.id) === logicalArtifactId(documentId),
+        ),
+      )?.key ??
+      activeStage;
+
+    openActionTarget(action);
+    setWorkspaceMode("assistant");
+    setDraftMessage("");
+    setActiveReplyContext({
+      actionId: action.id,
+      documentId,
+      kind: "clarification",
+      label: `Answering clarification: ${action.payload.sectionTitle ?? selectedSection.title}`,
+      question: (action.payload.clarification?.questions ?? []).join(" "),
+      sectionId,
+      stageKey: targetStage,
+      suggestions: buildClarificationAnswerSuggestions(action.payload.clarification?.questions ?? []),
+    });
+    setGovernanceMessage("Answer the clarification in chat. The agent will resume the same stage skill.");
+    window.setTimeout(() => assistantTextareaRef.current?.focus(), 0);
   };
 
   const renderSectionVisualBlock = async (visual: SectionVisual) => {
+    if (renderingVisualIds.has(visual.id)) {
+      return;
+    }
+    setRenderingVisualIds((current) => new Set(current).add(visual.id));
+    setActiveLocalProcess({
+      detail: visual.title,
+      id: `render-${visual.id}`,
+      kind: "rendering_diagram",
+      label: "Rendering diagram",
+      next: "The visual will appear in the section once rendering completes.",
+      status: "running",
+      steps: [
+        { label: "Preparing diagram source", status: "done" },
+        { label: "Rendering visual", status: "active" },
+        { label: "Updating section visual", status: "pending" },
+      ],
+    });
+    try {
     const response = await fetch(`/api/section-visuals/${visual.id}/render`, {
       method: "POST",
     });
@@ -3674,6 +4449,7 @@ function App() {
 
     if (!response.ok) {
       setGovernanceMessage(result.error ?? "Could not render visual.");
+      pushProcessResult("rendering_diagram", "Diagram render failed", "error", result.error ?? "Could not render visual.");
       return;
     }
 
@@ -3693,9 +4469,44 @@ function App() {
         ? `Rendered visual: ${updated.title}.`
         : "PlantUML render is still required. Configure PLANTUML_SERVER_URL to render this visual.",
     );
+    pushProcessResult(
+      "rendering_diagram",
+      updated.renderStatus === "rendered" ? "Diagram rendered" : "Diagram render pending",
+      updated.renderStatus === "rendered" ? "success" : "error",
+      updated.title,
+    );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not render visual.";
+      setGovernanceMessage(message);
+      pushProcessResult("rendering_diagram", "Diagram render failed", "error", message);
+    } finally {
+      setRenderingVisualIds((current) => {
+        const next = new Set(current);
+        next.delete(visual.id);
+        return next;
+      });
+      setActiveLocalProcess(undefined);
+    }
   };
 
   const rejectProposedAction = async (action: ProposedAction) => {
+    if (busyActionIds.has(action.id)) {
+      return;
+    }
+    setBusyActionIds((current) => new Set(current).add(action.id));
+    setActiveLocalProcess({
+      detail: action.title,
+      id: `reject-${action.id}`,
+      kind: "applying_action",
+      label: isClarificationAction(action) ? "Dismissing clarification" : "Rejecting proposal",
+      next: "The action will move out of the pending queue.",
+      status: "running",
+      steps: [
+        { label: "Recording decision", status: "active" },
+        { label: "Refreshing actions", status: "pending" },
+      ],
+    });
+    try {
     const response = await fetch(`/api/chat/actions/${action.id}/reject`, {
       body: JSON.stringify({ actorRole: currentRole }),
       headers: { "Content-Type": "application/json" },
@@ -3705,6 +4516,7 @@ function App() {
     const result = await readJsonResponse<{ action?: ProposedAction; error?: string }>(response);
     if (!response.ok) {
       setGovernanceMessage(result.error ?? "Could not reject proposed action.");
+      pushProcessResult("applying_action", "Reject failed", "error", result.error ?? "Could not reject proposed action.");
       return;
     }
 
@@ -3712,7 +4524,20 @@ function App() {
       upsertGovernedAction(current.length ? current : pendingActions, result.action ?? { ...action, status: "rejected" }),
     );
     setPendingActions((current) => current.filter((item) => item.id !== action.id));
-    setGovernanceMessage(`Rejected proposal: ${action.title}`);
+    setGovernanceMessage(`${isClarificationAction(action) ? "Dismissed clarification" : "Rejected proposal"}: ${action.title}`);
+    pushProcessResult("applying_action", isClarificationAction(action) ? "Clarification dismissed" : "Proposal rejected", "success", action.title);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not reject proposed action.";
+      setGovernanceMessage(message);
+      pushProcessResult("applying_action", "Reject failed", "error", message);
+    } finally {
+      setBusyActionIds((current) => {
+        const next = new Set(current);
+        next.delete(action.id);
+        return next;
+      });
+      setActiveLocalProcess(undefined);
+    }
   };
 
   const runCommand = (command: CommandAction) => {
@@ -3729,6 +4554,7 @@ function App() {
     setActiveStage(stage);
     setActiveDocumentId(document.id);
     setSelectedSectionId(document.sections[0]?.id ?? selectedSection.id);
+    setWorkspaceMode("document");
   };
 
   const openActionTarget = (action: ProposedAction, options: { focusRail?: boolean } = {}) => {
@@ -3738,6 +4564,7 @@ function App() {
       if (options.focusRail) {
         setRightRailCollapsed(false);
         setActiveRailTab("Actions");
+        setWorkspaceMode("actions");
       }
       return;
     }
@@ -3764,6 +4591,7 @@ function App() {
     if (options.focusRail) {
       setRightRailCollapsed(false);
       setActiveRailTab("Actions");
+      setWorkspaceMode("actions");
     }
   };
 
@@ -3772,7 +4600,7 @@ function App() {
       description: `Create or refine text for ${selectedSection.title}.`,
       id: "draft-section",
       label: `Draft selected section`,
-      run: () => addPrompt(`Draft the ${selectedSection.title} section using the current stage context.`),
+      run: () => addPrompt(`Draft the ${selectedSection.title} section using the current stage context.`, [], { interviewMode: false }),
     },
     {
       description: "Ask for the current pending proposal to be revised before Apply.",
@@ -3790,7 +4618,7 @@ function App() {
       description: "Suggest eTOM process and SID information model mappings.",
       id: "map-etom-sid",
       label: "Map eTOM and SID",
-      run: () => addPrompt("Suggest eTOM process and SID information mappings for the selected section."),
+      run: () => addPrompt("Suggest eTOM process and SID information mappings for the selected section.", [], { interviewMode: false }),
     },
     {
       description: "Open the API Contract workbench for parity and curl test evidence.",
@@ -3846,39 +4674,210 @@ function App() {
 
   return (
     <main className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={theme}>
-      <header className="topbar">
-        <div className="brand-block">
+      <aside className="app-sidebar" aria-label="Workbench navigation">
+        <div className="sidebar-brand">
           <div className="brand-mark">
             <span>MTN</span>
           </div>
           <div>
-            <p className="eyebrow">Software Solutions</p>
-            <h1>Requirements-to-Architecture Control Room</h1>
+            <strong>Architecture Workbench</strong>
+            <span>MTN Software Solutions</span>
           </div>
         </div>
 
-        <div className="topbar-controls">
-          <nav className="stage-tabs" aria-label="Workflow stages">
-            {stages.map((stage) => {
-              const Icon = stage.icon;
-              const isActive = activeStage === stage.key;
-              return (
-                <button
-                  key={stage.key}
-                  className={`stage-tab ${isActive ? "active" : ""}`}
-                  onClick={() => setActiveStage(stage.key)}
-                  type="button"
-                >
-                  <Icon size={18} aria-hidden="true" />
-                  <span>
-                    <strong>{stage.eyebrow}</strong>
-                    {stage.title}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
+        <nav className="sidebar-nav" aria-label="Workflow stages">
+          <span className="sidebar-label">Stages</span>
+          {stages.map((stage) => {
+            const Icon = stage.icon;
+            const isActive = activeStage === stage.key;
+            return (
+              <button
+                key={stage.key}
+                className={`sidebar-nav-item ${isActive ? "active" : ""}`}
+                onClick={() => {
+                  setActiveStage(stage.key);
+                  setWorkspaceMode("assistant");
+                }}
+                title={stageBlockerSummaries[stage.key] || undefined}
+                type="button"
+              >
+                <Icon size={18} aria-hidden="true" />
+                <span>
+                  <strong>{stage.title}</strong>
+                  <em>{stage.gate}</em>
+                  <StageStatusBadge status={stageJourneyStatuses[stage.key]} />
+                </span>
+              </button>
+            );
+          })}
+        </nav>
 
+        <nav className="sidebar-nav secondary" aria-label="Workbench areas">
+          <span className="sidebar-label">Workbench</span>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "assistant" ? "active" : ""}`}
+            onClick={() => setWorkspaceMode("assistant")}
+            type="button"
+          >
+            <MessageSquareText size={18} aria-hidden="true" />
+            <span>
+              <strong>Assistant</strong>
+              <em>Conversation and skills</em>
+            </span>
+          </button>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "document" ? "active" : ""}`}
+            onClick={() => setWorkspaceMode("document")}
+            type="button"
+          >
+            <FileText size={18} aria-hidden="true" />
+            <span>
+              <strong>Document</strong>
+              <em>{currentDocument.type}</em>
+            </span>
+          </button>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "actions" ? "active" : ""}`}
+            onClick={() => {
+              setActiveRailTab("Actions");
+              setWorkspaceMode("actions");
+            }}
+            type="button"
+          >
+            <ClipboardList size={18} aria-hidden="true" />
+            <span>
+              <strong>Actions</strong>
+              <em>{pendingActions.length} pending</em>
+            </span>
+            {pendingActions.length > 0 && <b>{pendingActions.length}</b>}
+          </button>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "ado" ? "active" : ""}`}
+            onClick={() => {
+              setAdoPanelOpen(true);
+              setWorkspaceMode("ado");
+            }}
+            type="button"
+          >
+            <Network size={18} aria-hidden="true" />
+            <span>
+              <strong>ADO</strong>
+              <em>{adoStatus}</em>
+            </span>
+          </button>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "references" ? "active" : ""}`}
+            onClick={() => setWorkspaceMode("references")}
+            type="button"
+          >
+            <Library size={18} aria-hidden="true" />
+            <span>
+              <strong>References</strong>
+              <em>{contextualReferences.length} relevant</em>
+            </span>
+          </button>
+          <button
+            className={`sidebar-nav-item ${workspaceMode === "monitors" ? "active" : ""}`}
+            onClick={() => setWorkspaceMode("monitors")}
+            type="button"
+          >
+            <Radar size={18} aria-hidden="true" />
+            <span>
+              <strong>Monitors</strong>
+              <em>{monitorFindings.length} open</em>
+            </span>
+            {monitorFindings.length > 0 && <b>{monitorFindings.length}</b>}
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <button type="button" onClick={() => setCommandPaletteOpen(true)}>
+            <Settings2 size={17} aria-hidden="true" />
+            Command
+          </button>
+          <button type="button" onClick={() => setWorkspaceMode("settings")}>
+            <Columns3 size={17} aria-hidden="true" />
+            Settings
+          </button>
+        </div>
+      </aside>
+
+      <section className="mobile-nav-strip" aria-label="Compact workbench navigation">
+        <div className="mobile-nav-brand">
+          <span>MTN</span>
+          <strong>Architecture Workbench</strong>
+        </div>
+        <label>
+          <span className="mini-label">Stage</span>
+          <select
+            value={activeStage}
+            onChange={(event) => {
+              setActiveStage(event.target.value as StageKey);
+              setWorkspaceMode("assistant");
+            }}
+          >
+            {stages.map((stage) => (
+              <option key={stage.key} value={stage.key}>
+                {stage.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="mini-label">Workspace</span>
+          <select
+            value={workspaceMode}
+            onChange={(event) => {
+              const nextMode = event.target.value as WorkspaceMode;
+              if (nextMode === "actions") {
+                setActiveRailTab("Actions");
+              }
+              if (nextMode === "ado") {
+                setAdoPanelOpen(true);
+              }
+              setWorkspaceMode(nextMode);
+            }}
+          >
+            <option value="assistant">Assistant</option>
+            <option value="document">Document</option>
+            <option value="actions">Actions</option>
+            <option value="ado">ADO</option>
+            <option value="references">References</option>
+            <option value="monitors">Monitors</option>
+            <option value="settings">Settings</option>
+          </select>
+        </label>
+        <details className="mobile-nav-menu">
+          <summary>
+            <Columns3 size={16} aria-hidden="true" />
+            Menu
+          </summary>
+          <div>
+            <button type="button" onClick={() => setCommandPaletteOpen(true)}>
+              Command
+            </button>
+            <button type="button" onClick={() => setProjectSwitcherOpen((current) => !current)}>
+              Projects
+            </button>
+            <button type="button" onClick={() => setWorkspaceMode("settings")}>
+              Settings
+            </button>
+          </div>
+        </details>
+      </section>
+
+      <header className="page-header">
+        <div className="page-title">
+          <p className="eyebrow">{activeStageConfig.eyebrow}</p>
+          <h1>
+            <StageIcon size={24} aria-hidden="true" />
+            {activeStageConfig.title}
+          </h1>
+          <span>{activeStageConfig.assistantRole}</span>
+        </div>
+
+        <div className="page-header-actions">
+          <ProcessPill process={activeProcess} />
           <ProjectContextControl
             activeProjectId={backendProjectId}
             adoOrganizationUrl={adoOrganizationUrl}
@@ -3893,6 +4892,7 @@ function App() {
             onCreateProject={createLocalProject}
             onAdoOrganizationUrlChange={setAdoOrganizationUrl}
             onAdoProjectSearchQueryChange={setAdoProjectSearchQuery}
+            onClearDownstreamStages={clearDownstreamStageContent}
             onDeleteProject={deleteLocalProject}
             onNewProjectNameChange={setNewProjectName}
             onPullAdoProject={pullAdoProjectFromSwitcher}
@@ -3902,147 +4902,38 @@ function App() {
             onToggleOpen={() => setProjectSwitcherOpen((current) => !current)}
             projects={localProjects}
           />
-
-          <div className="utility-actions">
-            <div className="inbox-wrap">
-              <button
-                className={`utility-button ${monitorOpen ? "active" : ""}`}
-                type="button"
-                onClick={() => setMonitorOpen((current) => !current)}
-                title="Governance monitors for this project"
-                aria-label={`Open governance monitors (${monitorFindings.length} open)`}
-                aria-expanded={monitorOpen}
-              >
-                <Radar size={17} aria-hidden="true" />
-                Monitors
-                {monitorFindings.length > 0 && (
-                  <span
-                    className={`inbox-badge ${monitorFindings.some((finding) => finding.severity === "critical") ? "critical" : monitorFindings.some((finding) => finding.severity === "warning") ? "warning" : ""}`}
-                  >
-                    {monitorFindings.length}
-                  </span>
-                )}
-              </button>
-              {monitorOpen && (
-                <div className="inbox-panel monitor-panel" role="dialog" aria-label="Governance monitors">
-                  <div className="inbox-panel-heading">
-                    <strong>Governance monitors</strong>
-                    <button
-                      className="monitor-scan-button"
-                      type="button"
-                      onClick={() => void scanMonitorsNow()}
-                      disabled={monitorScanning}
-                    >
-                      {monitorScanning ? "Scanning…" : "Scan now"}
-                    </button>
-                  </div>
-                  {monitorFindings.length === 0 ? (
-                    <p className="inbox-empty">
-                      No open findings. Stale drafts, untriaged comments, coverage gaps, and traceability blockers will
-                      appear here.
-                    </p>
-                  ) : (
-                    monitorFindings.slice(0, 20).map((finding) => (
-                      <div key={finding.key} className={`monitor-item ${finding.severity}`}>
-                        <button className="monitor-item-main" type="button" onClick={() => openMonitorFinding(finding)}>
-                          <span className="monitor-item-title">{finding.title}</span>
-                          {finding.detail ? <span className="monitor-item-detail">{finding.detail}</span> : null}
-                        </button>
-                        <div className="monitor-item-actions">
-                          {finding.suggestedPrompt ? (
-                            <button type="button" onClick={() => openMonitorFinding(finding, true)}>
-                              Draft fix
-                            </button>
-                          ) : null}
-                          <button type="button" onClick={() => void dismissMonitorFinding(finding)}>
-                            Dismiss
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="inbox-wrap">
-              <button
-                className={`utility-button ${inboxOpen ? "active" : ""}`}
-                type="button"
-                onClick={() => setInboxOpen((current) => !current)}
-                title="Pending governed actions across all projects"
-                aria-label={`Open action inbox (${inboxActions.length} pending)`}
-                aria-expanded={inboxOpen}
-              >
-                <Inbox size={17} aria-hidden="true" />
-                Inbox
-                {inboxActions.length > 0 && <span className="inbox-badge">{inboxActions.length}</span>}
-              </button>
-              {inboxOpen && (
-                <div className="inbox-panel" role="dialog" aria-label="Pending action inbox">
-                  <div className="inbox-panel-heading">
-                    <strong>Pending actions</strong>
-                    <span>{inboxActions.length} across all projects</span>
-                  </div>
-                  {inboxActions.length === 0 ? (
-                    <p className="inbox-empty">No pending actions. Webhook and assistant proposals will appear here live.</p>
-                  ) : (
-                    inboxActions.slice(0, 15).map((action) => (
-                      <button
-                        key={action.id}
-                        className="inbox-item"
-                        type="button"
-                        onClick={() => openInboxAction(action)}
-                      >
-                        <span className="inbox-item-title">{action.title}</span>
-                        <span className="inbox-item-meta">
-                          <span className="inbox-item-project">
-                            {action.projectId === GLOBAL_STANDARDS_PROJECT_ID
-                              ? "Global Standards"
-                              : action.projectName || "Workbench project"}
-                          </span>
-                          {action.payload?.webhookSource ? <span className="inbox-item-source">ADO webhook</span> : null}
-                          {action.createdAt ? <span>{formatTimestamp(action.createdAt)}</span> : null}
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-            <button
-              className="utility-button"
-              type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              title="Open command launcher"
-              aria-label="Open command launcher"
+          <label className="role-select">
+            <span className="mini-label">Role</span>
+            <select
+              aria-label="Current role"
+              value={currentRole}
+              onChange={(event) => updateCurrentRole(event.target.value)}
             >
-              <Settings2 size={17} aria-hidden="true" />
-              Command
-            </button>
-            <button
-              className={`utility-button ${focusMode ? "active" : ""}`}
-              type="button"
-              onClick={() => setFocusMode((current) => !current)}
-              aria-pressed={focusMode}
-            >
-              <Columns3 size={17} aria-hidden="true" />
-              {focusMode ? "Exit focus" : "Focus"}
-            </button>
-            <button
-              className="theme-toggle"
-              type="button"
-              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
-              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-            >
-              <ThemeIcon size={18} aria-hidden="true" />
-              {theme === "dark" ? "Light" : "Dark"}
-            </button>
-          </div>
+              <option>Admin</option>
+              <option>Business Owner</option>
+              <option>Functional Analyst</option>
+              <option>Architect</option>
+              <option>Quality Engineer</option>
+              <option>QA Lead</option>
+              <option>Business Lead</option>
+              <option>FA Lead</option>
+              <option>Architecture Lead</option>
+            </select>
+          </label>
+          <button
+            className="theme-toggle"
+            type="button"
+            onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          >
+            <ThemeIcon size={18} aria-hidden="true" />
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
         </div>
       </header>
 
-      {!focusMode && (
+      {false && !focusMode && (
         <section className={`readiness-strip ${readinessOpen ? "" : "collapsed"}`} aria-label="Functional readiness needs">
           <button
             className="collapse-toggle"
@@ -4074,7 +4965,7 @@ function App() {
         </section>
       )}
 
-      {!focusMode && (
+      {false && !focusMode && (
         <AdoProjectPanel
           busyAction={adoBusyAction}
           importedDrafts={adoImportedDrafts}
@@ -4098,6 +4989,7 @@ function App() {
         />
       )}
 
+      {false && (
       <section className="current-task-bar" aria-label="Current task">
         <div className="task-summary">
           <span className="mini-label">Current task</span>
@@ -4177,9 +5069,10 @@ function App() {
           </details>
         </div>
       </section>
+      )}
 
       <div
-        className={`workbench-grid ${leftPanelCollapsed || focusMode ? "agent-collapsed" : ""}`}
+        className={`workbench-grid ${workspaceMode !== "assistant" ? "with-persistent-chat" : ""}`}
         style={
           {
             "--agent-panel-width": `${leftPanelWidth}px`,
@@ -4187,82 +5080,77 @@ function App() {
           } as CSSProperties
         }
       >
-        {!leftPanelCollapsed && !focusMode && (
-        <aside className="agent-panel" aria-label="Chat and agent workspace">
+        {workspaceMode === "assistant" && (
+        <aside
+          className={`agent-panel stage-assistant-card ${activeClarification ? "has-clarification" : ""}`}
+          aria-label="Stage assistant workspace"
+        >
           <div className="panel-heading">
             <div>
               <p className="eyebrow">{activeStageConfig.eyebrow}</p>
               <h2>
                 <StageIcon size={20} aria-hidden="true" />
-                Agent Workspace
+                Stage Assistant
               </h2>
             </div>
             <span className="role-badge">{activeStageConfig.owner}</span>
           </div>
 
-          <div className="role-summary">
-            <Sparkles size={18} aria-hidden="true" />
-            <p>{activeStageConfig.assistantRole}</p>
-          </div>
-
-          <div className="focus-list" aria-label="Stage focus areas">
-            {activeStageConfig.focus.map((item) => (
-              <span key={item}>{item}</span>
-            ))}
-          </div>
-
-          <div className="next-actions-panel">
-            <div className="section-title">
-              <Route size={16} aria-hidden="true" />
-              Next Actions
-            </div>
-            <div className="next-action-list">
-              {nextActionPrompts.map((action) => (
-                <button key={action} type="button" onClick={() => addPrompt(action)}>
-                  {action}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="bmad-panel" aria-label="BMAD governed stage skills">
-            <div className="section-title">
-              <ShieldCheck size={16} aria-hidden="true" />
-              BMAD Skills
-            </div>
-            <div className="bmad-card-list">
-              {activeBmadContributions.map((contribution) => (
-                <article className="bmad-card" key={contribution.id}>
-                  <div className="bmad-card-heading">
-                    <div>
-                      <span>{contribution.phase}</span>
-                      <strong>{contribution.title}</strong>
+          <div className="assistant-scroll-body">
+            {activeClarification ? (
+              <ClarificationTaskCard
+                action={activeClarification}
+                onAnswer={() => answerClarificationAction(activeClarification)}
+                onReview={() => openActionTarget(activeClarification, { focusRail: true })}
+              />
+            ) : (
+              <>
+                {visibleAssistantQuestion && (
+                  <AssistantQuestionCard
+                    action={visibleAssistantQuestion}
+                    busy={
+                      busyActionIds.has(visibleAssistantQuestion.id) ||
+                      (isStreaming &&
+                        activeReplyContext.kind === "clarification" &&
+                        activeReplyContext.actionId === visibleAssistantQuestion.id)
+                    }
+                    onAnswer={() => answerClarificationAction(visibleAssistantQuestion)}
+                    onDismiss={() => void rejectProposedAction(visibleAssistantQuestion)}
+                    onReview={() => openActionTarget(visibleAssistantQuestion, { focusRail: true })}
+                  />
+                )}
+                <section className="interview-focus-card" aria-label="Current interview question">
+                  <div>
+                    <span className="mini-label">
+                      {activeStageConfig.owner} · {currentDocument.type} / {selectedSection.title}
+                    </span>
+                    <h3>{effectiveReady ? "Ready to draft" : "Current question"}</h3>
+                  </div>
+                  <p>{activeInterviewQuestion}</p>
+                  {selectedInterviewProgress?.reusedAnswers?.length ? (
+                    <div className="interview-reuse-line">
+                      <span>Using context from another section</span>
+                      <em>
+                        {selectedInterviewProgress.reusedAnswers[0].sourceSectionTitle ??
+                          selectedInterviewProgress.reusedAnswers[0].sourceSectionId}
+                        : {previewText(selectedInterviewProgress.reusedAnswers[0].answer, 140)}
+                      </em>
                     </div>
-                    <button
-                      className="bmad-run-button"
-                      type="button"
-                      disabled={isStreaming}
-                      onClick={() => runBmadContribution(contribution)}
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      Run
-                    </button>
-                  </div>
-                  <p>{contribution.description}</p>
-                  <div className="bmad-meta-grid">
-                    <span>Workflow</span>
-                    <strong>{contribution.workflowName}</strong>
-                    <span>Agent</span>
-                    <strong>{contribution.agent}</strong>
-                    <span>Artifact</span>
-                    <strong>{contribution.artifact}</strong>
-                    <span>Target</span>
-                    <strong>{contribution.targetSectionTitle}</strong>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
+                  ) : null}
+                  {selectedInterviewProgress && (
+                    <div className="interview-progress-line" aria-label="Interview progress">
+                      <span>
+                        {effectiveAnsweredRequiredCount}/{selectedInterviewProgress.requiredCount} required captured
+                      </span>
+                      <div aria-hidden="true">
+                        <i style={{ width: `${interviewCompletion}%` }} />
+                      </div>
+                    </div>
+                  )}
+                </section>
+                <ProcessStrip process={activeProcess} />
+              </>
+            )}
 
           <div className="chat-stream" aria-label="Conversation">
             {messages.map((message) => {
@@ -4322,43 +5210,188 @@ function App() {
             })}
           </div>
 
-          <details className="agent-disclosure">
+          <details className="agent-tools-drawer">
             <summary>
-              <MessageSquareText size={16} aria-hidden="true" />
-              Guided questions
+              <Sparkles size={16} aria-hidden="true" />
+              Agent tools
             </summary>
-            <div className="prompt-bank">
-              {activeStageConfig.questions.map((question) => (
-                <button key={question} type="button" onClick={() => addPrompt(question)}>
-                  {question}
+            <div className="agent-tools-grid">
+              <section>
+                <div className="section-title">
+                  <Route size={16} aria-hidden="true" />
+                  Next Actions
+                </div>
+                <div className="next-action-list">
+                  {nextActionPrompts.map((action) => (
+                    <button key={action} type="button" onClick={() => addPrompt(action, [], { interviewMode: false })}>
+                      {action}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section aria-label="BMAD governed stage skills">
+                <div className="section-title">
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  BMAD Skills
+                </div>
+                <div className="bmad-card-list compact">
+                  {activeBmadContributions.map((contribution) => (
+                    <article className="bmad-card" key={contribution.id}>
+                      <div className="bmad-card-heading">
+                        <div>
+                          <span>{contribution.phase}</span>
+                          <strong>{contribution.title}</strong>
+                        </div>
+                        <button
+                          className="bmad-run-button"
+                          type="button"
+                          disabled={isStreaming}
+                          onClick={() => runBmadContribution(contribution)}
+                        >
+                          <Sparkles size={14} aria-hidden="true" />
+                          Run
+                        </button>
+                      </div>
+                      <p>{contribution.description}</p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+
+              <section>
+                <div className="section-title">
+                  <MessageSquareText size={16} aria-hidden="true" />
+                  Guided questions
+                </div>
+                <div className="prompt-bank">
+                  {activeStageConfig.questions.map((question) => (
+                    <button key={question} type="button" onClick={() => addPrompt(question, [], { interviewMode: false })}>
+                      {question}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {activeStage === "business" && (
+                <section>
+                  <div className="section-title">
+                    <Link2 size={16} aria-hidden="true" />
+                    eTOM / SID Recommendations
+                  </div>
+                  <div className="mapping-panel">
+                    {etomSidRows.map((row) => (
+                      <div className="mapping-row" key={row.requirement}>
+                        <strong>{row.requirement}</strong>
+                        <span>{row.etom}</span>
+                        <em>{row.sid}</em>
+                        <small>{row.owner}</small>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          </details>
+          </div>
+
+          <div className="assistant-composer" aria-label="Stage assistant composer">
+            {governanceMessage && (
+              <div className="governance-message">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>{formatGovernanceMessage(governanceMessage, visibleAssistantQuestion)}</span>
+              </div>
+            )}
+
+            {uploadedDocuments.length > 0 && (
+              <div className="attached-documents" aria-label="Attached documents">
+                {uploadedDocuments.map((document) => (
+                  <span key={document.id}>
+                    <FileText size={14} aria-hidden="true" />
+                    <strong>{document.name}</strong>
+                    <em>{document.size}</em>
+                    {document.indexingStatus && <em>{document.indexingStatus}</em>}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${document.name}`}
+                      title={`Remove ${document.name}`}
+                      onClick={() => removeUploadedDocument(document.id)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="composer-prompt-chips" aria-label="Suggested prompts">
+              {nextActionPrompts.map((prompt) => (
+                <button key={prompt} type="button" onClick={() => setDraftMessage(prompt)}>
+                  {prompt}
                 </button>
               ))}
             </div>
-          </details>
 
-          {activeStage === "business" && (
-            <details className="agent-disclosure">
-              <summary>
-                <Link2 size={16} aria-hidden="true" />
-                eTOM / SID Recommendations
-              </summary>
-              <div className="mapping-panel">
-                {etomSidRows.map((row) => (
-                  <div className="mapping-row" key={row.requirement}>
-                    <strong>{row.requirement}</strong>
-                    <span>{row.etom}</span>
-                    <em>{row.sid}</em>
-                    <small>{row.owner}</small>
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
+            <ReplyContextPill
+              context={composerReplyContext}
+              onClear={() => setActiveReplyContext({ kind: "normal" })}
+            />
+            <QuestionSuggestionChips
+              suggestions={composerQuestionSuggestions}
+              onSelect={applyComposerSuggestion}
+            />
+
+            <div className="chat-input-shell">
+              <input
+                ref={fileInputRef}
+                className="file-input"
+                type="file"
+                multiple
+                accept=".pdf,.doc,.docx,.md,.txt,.csv,.xlsx,.xls,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/gif,image/webp"
+                onChange={handleDocumentUpload}
+                aria-label="Upload documents"
+              />
+              <button
+                className="upload-button"
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Upload documents"
+                aria-label="Upload documents"
+              >
+                <Paperclip size={20} aria-hidden="true" />
+              </button>
+              <textarea
+                ref={assistantTextareaRef}
+                placeholder={composerPlaceholder(activeStage, composerReplyContext)}
+                aria-label="Message"
+                value={draftMessage}
+                onChange={(event) => setDraftMessage(event.target.value)}
+                onPaste={(event) => void handleComposerPaste(event)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    sendDraftMessage();
+                  }
+                }}
+              />
+              <button
+                className="send-button"
+                type="button"
+                title="Send message"
+                aria-label="Send message"
+                onClick={sendDraftMessage}
+                disabled={isStreaming}
+              >
+                <Send size={20} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
 
         </aside>
         )}
 
-        <section className="document-workspace" aria-label="Live document generator">
+        {workspaceMode === "document" && (
+        <section className="document-workspace" aria-label="Document review workspace">
           <div className="document-topline">
             <div className="document-title">
               <DocumentIcon size={22} aria-hidden="true" />
@@ -4395,6 +5428,23 @@ function App() {
               <span>Gate: {currentDocument.gate}</span>
             </div>
           </div>
+
+          {activeStageReadinessBlockers.length > 0 && (
+            <div className="alignment-banners" aria-label="Stage readiness blockers">
+              <div className="alignment-banner warn">
+                <strong>
+                  Stage readiness — {activeStageReadinessBlockers.length} item
+                  {activeStageReadinessBlockers.length === 1 ? " needs" : "s need"} attention before this stage can
+                  progress
+                </strong>
+                <ul>
+                  {activeStageReadinessBlockers.slice(0, 4).map((blocker) => (
+                    <li key={`${blocker.kind}-${blocker.message}`}>{blocker.message}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
 
           {(criticalBrsGaps.length > 0 || uncoveredBrIds.length > 0) && (
             <div className="alignment-banners" aria-label="BRS and FRS alignment">
@@ -4491,7 +5541,11 @@ function App() {
                         <div className="section-ai-preview-header">
                           <div>
                             <span className="mini-label">
-                              {isWebhookCommentTriageAction(action) ? "Webhook comment triage" : "Pending AI draft"}
+                              {isClarificationAction(action)
+                                ? "Clarification needed"
+                                : isWebhookCommentTriageAction(action)
+                                  ? "Webhook comment triage"
+                                  : "Pending AI draft"}
                             </span>
                             <strong>
                               {action.title}
@@ -4505,6 +5559,7 @@ function App() {
                               )}
                             </strong>
                             <WebhookSourceLine source={action.payload.webhookSource} />
+                            <AgentSourceLine source={action.payload.agentSource} />
                             <BmadSourceLine source={action.payload.bmadSource} />
                           </div>
                           <div>
@@ -4541,6 +5596,14 @@ function App() {
                               >
                                 {triagingActionIds.has(action.id) ? "Triaging..." : "Triage with agent"}
                               </button>
+                            ) : isClarificationAction(action) ? (
+                              <button
+                                className="apply-proposal-button"
+                                type="button"
+                                onClick={() => answerClarificationAction(action)}
+                              >
+                                Answer in chat
+                              </button>
                             ) : (
                               <>
                                 <button
@@ -4562,15 +5625,29 @@ function App() {
                                 <button
                                   className="apply-proposal-button"
                                   type="button"
-                                  disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
+                                  disabled={
+                                    busyActionIds.has(action.id) ||
+                                    action.payload.documentReady === false ||
+                                    isPolicyBlocked(action)
+                                  }
                                   onClick={() => void applyProposedAction(action)}
                                 >
-                                  Apply
+                                  {busyActionIds.has(action.id) ? "Applying..." : "Apply"}
                                 </button>
                               </>
                             )}
-                            <button type="button" onClick={() => void rejectProposedAction(action)}>
-                              Reject
+                            <button
+                              type="button"
+                              disabled={busyActionIds.has(action.id)}
+                              onClick={() => void rejectProposedAction(action)}
+                            >
+                              {busyActionIds.has(action.id)
+                                ? isClarificationAction(action)
+                                  ? "Dismissing..."
+                                  : "Rejecting..."
+                                : isClarificationAction(action)
+                                  ? "Dismiss"
+                                  : "Reject"}
                             </button>
                           </div>
                         </div>
@@ -4587,6 +5664,7 @@ function App() {
                           </div>
                         )}
                         <WebhookCommentBlock action={action} />
+                        <ClarificationBlock action={action} />
                         {draftCollapsed ? (
                           <button
                             className="draft-collapsed-hint"
@@ -4611,7 +5689,7 @@ function App() {
                             ))}
                           </div>
                         ) : null}
-                        {!isWebhookCommentTriageAction(action) && (
+                        {!isWebhookCommentTriageAction(action) && !isClarificationAction(action) && (
                           <div className="proposal-compare-grid">
                             <div>
                               <span className="mini-label">Before</span>
@@ -4666,6 +5744,7 @@ function App() {
                   <SectionVisualList
                     visuals={selectedSectionVisuals}
                     placement="before-section"
+                    renderingVisualIds={renderingVisualIds}
                     onRender={(visual) => void renderSectionVisualBlock(visual)}
                   />
                   {selectedSectionBody.map((paragraph, index) => (
@@ -4693,6 +5772,7 @@ function App() {
                         visuals={selectedSectionVisuals}
                         placement="after-paragraph"
                         paragraphIndex={index}
+                        renderingVisualIds={renderingVisualIds}
                         onRender={(visual) => void renderSectionVisualBlock(visual)}
                       />
                     </div>
@@ -4700,6 +5780,7 @@ function App() {
                   <SectionVisualList
                     visuals={selectedSectionVisuals}
                     placement="after-section"
+                    renderingVisualIds={renderingVisualIds}
                     onRender={(visual) => void renderSectionVisualBlock(visual)}
                   />
                 </div>
@@ -4808,7 +5889,7 @@ function App() {
                 )}
               </article>
 
-              {!rightRailCollapsed && !focusMode && (
+              {false && !rightRailCollapsed && !focusMode && (
               <aside className="governance-rail" aria-label="Governance and traceability">
                 <div className="rail-tabs" role="tablist" aria-label="Governance rail tabs">
                   {railTabs.map((tab) => (
@@ -4959,7 +6040,7 @@ function App() {
                           const plan = action.payload.derivedWorkItemPlan;
                           return (
                             <div key={`plan-${action.id}`}>
-                              <span>{plan?.publishStatus ?? action.status}</span>
+                              {plan ? <PublishStatusPill status={plan.publishStatus} /> : <span>{action.status}</span>}
                               <p>
                                 {plan?.workItems.length ?? 0} new item(s), {plan?.skippedExisting.length ?? 0} skipped
                               </p>
@@ -4979,12 +6060,14 @@ function App() {
                             </div>
                             {action.payload.derivedWorkItemPlan ? (
                               <div className="action-plan-detail">
-                                <span>{action.payload.derivedWorkItemPlan.publishStatus}</span>
+                                <PublishStatusPill status={action.payload.derivedWorkItemPlan.publishStatus} />
                                 <p>{formatDerivedPlanSummary(action)}</p>
                               </div>
                             ) : (
                               <p>{action.rationale}</p>
                             )}
+                            <ClarificationBlock action={action} />
+                            <AgentSourceLine source={action.payload.agentSource} />
                             <BmadSourceLine source={action.payload.bmadSource} />
                             <pre>{formatProposedActionPreview(action)}</pre>
                             <div className="action-history-controls">
@@ -4994,7 +6077,11 @@ function App() {
                                 </button>
                               )}
                               {action.status === "pending" &&
-                                (isWebhookCommentTriageAction(action) ? (
+                                (isClarificationAction(action) ? (
+                                  <button type="button" onClick={() => answerClarificationAction(action)}>
+                                    Answer in chat
+                                  </button>
+                                ) : isWebhookCommentTriageAction(action) ? (
                                   <button
                                     type="button"
                                     disabled={triagingActionIds.has(action.id)}
@@ -5005,15 +6092,29 @@ function App() {
                                 ) : (
                                   <button
                                     type="button"
-                                    disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
+                                    disabled={
+                                      busyActionIds.has(action.id) ||
+                                      action.payload.documentReady === false ||
+                                      isPolicyBlocked(action)
+                                    }
                                     onClick={() => void applyProposedAction(action)}
                                   >
-                                    Apply
+                                    {busyActionIds.has(action.id) ? "Applying..." : "Apply"}
                                   </button>
                                 ))}
                               {action.status === "pending" && (
-                                <button type="button" onClick={() => void rejectProposedAction(action)}>
-                                  Reject
+                                <button
+                                  type="button"
+                                  disabled={busyActionIds.has(action.id)}
+                                  onClick={() => void rejectProposedAction(action)}
+                                >
+                                  {busyActionIds.has(action.id)
+                                    ? isClarificationAction(action)
+                                      ? "Dismissing..."
+                                      : "Rejecting..."
+                                    : isClarificationAction(action)
+                                      ? "Dismiss"
+                                      : "Reject"}
                                 </button>
                               )}
                               {action.status === "applied" &&
@@ -5070,6 +6171,482 @@ function App() {
             </div>
           )}
         </section>
+        )}
+
+        {workspaceMode === "ado" && (
+          <section className="workspace-surface ado-workspace" aria-label="Azure DevOps workspace">
+            <AdoProjectPanel
+              busyAction={adoBusyAction}
+              importedDrafts={adoImportedDrafts}
+              isOpen
+              message={adoMessage}
+              onApplyImportedDraft={applyImportedDraft}
+              onCreateProject={createAdoProjectFromPreview}
+              onImport={importFromAdo}
+              onOrganizationUrlChange={setAdoOrganizationUrl}
+              onPreviewCreate={previewAdoProjectCreate}
+              onProjectReferenceChange={setAdoProjectReference}
+              onPublish={publishToAdo}
+              onResolve={resolveAdoProject}
+              onToggleOpen={() => setAdoPanelOpen((current) => !current)}
+              organizationUrl={adoOrganizationUrl}
+              preview={adoPreview}
+              projectReference={adoProjectReference}
+              publishResult={adoPublishResult}
+              remoteRefs={adoRemoteRefs}
+              status={adoStatus}
+            />
+          </section>
+        )}
+
+        {workspaceMode === "actions" && (
+          <section className="workspace-surface action-workspace" aria-label="Governed actions">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">Governance queue</span>
+                <h2>Actions</h2>
+              </div>
+              <span>{pendingActions.length} pending</span>
+            </div>
+            {actionPlans.length > 0 && (
+              <div className="action-plan-summary">
+                <strong>Derived ADO Plans</strong>
+                {actionPlans.slice(0, 4).map((action) => {
+                  const plan = action.payload.derivedWorkItemPlan;
+                  return (
+                    <div key={`workspace-plan-${action.id}`}>
+                      {plan ? <PublishStatusPill status={plan.publishStatus} /> : <span>{action.status}</span>}
+                      <p>
+                        {plan?.workItems.length ?? 0} new item(s), {plan?.skippedExisting.length ?? 0} skipped
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="action-history-list wide">
+              {recentGovernedActions.length > 0 ? (
+                recentGovernedActions.map((action) => (
+                  <div className={`action-history-card ${action.status}`} key={action.id}>
+                    <div className="action-history-heading">
+                      <span>{formatActionStatus(action)}</span>
+                      <strong>{action.title}</strong>
+                      <em>{formatActionTimestamp(action)}</em>
+                    </div>
+                    {action.payload.derivedWorkItemPlan ? (
+                      <div className="action-plan-detail">
+                        <PublishStatusPill status={action.payload.derivedWorkItemPlan.publishStatus} />
+                        <p>{formatDerivedPlanSummary(action)}</p>
+                      </div>
+                    ) : (
+                      <p>{action.rationale}</p>
+                    )}
+                    <WebhookSourceLine source={action.payload.webhookSource} />
+                    <ClarificationBlock action={action} />
+                    <AgentSourceLine source={action.payload.agentSource} />
+                    <BmadSourceLine source={action.payload.bmadSource} />
+                    <pre>{formatProposedActionPreview(action)}</pre>
+                    <div className="action-history-controls">
+                      {getActionDocumentId(action) && (
+                        <button type="button" onClick={() => openActionTarget(action)}>
+                          Open target
+                        </button>
+                      )}
+                      {action.status === "pending" &&
+                        (isClarificationAction(action) ? (
+                          <button type="button" onClick={() => answerClarificationAction(action)}>
+                            Answer in chat
+                          </button>
+                        ) : isWebhookCommentTriageAction(action) ? (
+                          <button
+                            type="button"
+                            disabled={triagingActionIds.has(action.id)}
+                            onClick={() => void triageWebhookCommentAction(action)}
+                          >
+                            {triagingActionIds.has(action.id) ? "Triaging..." : "Triage"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={
+                              busyActionIds.has(action.id) ||
+                              action.payload.documentReady === false ||
+                              isPolicyBlocked(action)
+                            }
+                            onClick={() => void applyProposedAction(action)}
+                          >
+                            {busyActionIds.has(action.id) ? "Applying..." : "Apply"}
+                          </button>
+                        ))}
+                      {action.status === "pending" && (
+                        <button
+                          type="button"
+                          disabled={busyActionIds.has(action.id)}
+                          onClick={() => void rejectProposedAction(action)}
+                        >
+                          {busyActionIds.has(action.id)
+                            ? isClarificationAction(action)
+                              ? "Dismissing..."
+                              : "Rejecting..."
+                            : isClarificationAction(action)
+                              ? "Dismiss"
+                              : "Reject"}
+                        </button>
+                      )}
+                      {action.status === "applied" && action.payload.revert && !action.payload.reverted && (
+                        <button
+                          type="button"
+                          title="Restore the section to its pre-apply text and status"
+                          onClick={() => void revertProposedAction(action)}
+                        >
+                          Revert
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p>No governed actions have been created yet.</p>
+              )}
+            </div>
+          </section>
+        )}
+
+        {workspaceMode === "references" && (
+          <section className="workspace-surface references-workspace" aria-label="Reference materials">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">Context sources</span>
+                <h2>References</h2>
+              </div>
+              <span>{contextualReferences.length} relevant</span>
+            </div>
+            <div className="reference-list expanded">
+              {contextualReferences.length > 0 ? (
+                contextualReferences.map((reference) => (
+                  <div key={reference.id} className="reference-card">
+                    <span>{reference.source}</span>
+                    <strong>{reference.title}</strong>
+                    <em>{reference.type} · {reference.accessLevel}</em>
+                    <div>
+                      <a href={reference.url} target="_blank" rel="noreferrer">
+                        <ExternalLink size={13} aria-hidden="true" />
+                        Open
+                      </a>
+                      <button type="button" onClick={() => void attachReferenceToSection(reference)}>
+                        Link to section
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p>No reference material matches the selected section yet.</p>
+              )}
+            </div>
+          </section>
+        )}
+
+        {workspaceMode === "monitors" && (
+          <section className="workspace-surface monitors-workspace" aria-label="Governance monitors">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">Governance monitors</span>
+                <h2>Open Findings</h2>
+              </div>
+              <button className="monitor-scan-button" type="button" onClick={() => void scanMonitorsNow()} disabled={monitorScanning}>
+                {monitorScanning ? "Scanning..." : "Scan now"}
+              </button>
+            </div>
+            {monitorFindings.length === 0 ? (
+              <p className="inbox-empty">
+                No open findings. Stale drafts, untriaged comments, coverage gaps, and traceability blockers will appear here.
+              </p>
+            ) : (
+              <div className="monitor-list">
+                {monitorFindings.slice(0, 30).map((finding) => (
+                  <div key={finding.key} className={`monitor-item ${finding.severity}`}>
+                    <button className="monitor-item-main" type="button" onClick={() => openMonitorFinding(finding)}>
+                      <span className="monitor-item-title">{finding.title}</span>
+                      {finding.detail ? <span className="monitor-item-detail">{finding.detail}</span> : null}
+                    </button>
+                    <div className="monitor-item-actions">
+                      {finding.suggestedPrompt ? (
+                        <button type="button" onClick={() => openMonitorFinding(finding, true)}>
+                          Draft fix
+                        </button>
+                      ) : null}
+                      <button type="button" onClick={() => void dismissMonitorFinding(finding)}>
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {workspaceMode === "settings" && (
+          <section className="workspace-surface settings-workspace" aria-label="Workbench settings">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">Workspace preferences</span>
+                <h2>Settings</h2>
+              </div>
+              <button type="button" onClick={() => setCommandPaletteOpen(true)}>
+                Open command launcher
+              </button>
+            </div>
+            <div className="settings-grid">
+              <label>
+                Current role
+                <select
+                  aria-label="Current role"
+                  value={currentRole}
+                  onChange={(event) => updateCurrentRole(event.target.value)}
+                >
+                  <option>Admin</option>
+                  <option>Business Owner</option>
+                  <option>Functional Analyst</option>
+                  <option>Architect</option>
+                  <option>Quality Engineer</option>
+                  <option>QA Lead</option>
+                  <option>Business Lead</option>
+                  <option>FA Lead</option>
+                  <option>Architecture Lead</option>
+                </select>
+              </label>
+              <label>
+                Assistant width
+                <input
+                  type="range"
+                  min="300"
+                  max="620"
+                  value={leftPanelWidth}
+                  onChange={(event) => setLeftPanelWidth(Number(event.target.value))}
+                />
+              </label>
+              <label>
+                Summary width
+                <input
+                  type="range"
+                  min="260"
+                  max="420"
+                  value={rightPanelWidth}
+                  onChange={(event) => setRightPanelWidth(Number(event.target.value))}
+                />
+              </label>
+              <button type="button" onClick={() => setFocusMode((current) => !current)} aria-pressed={focusMode}>
+                {focusMode ? "Exit focus mode" : "Enter focus mode"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {workspaceMode !== "assistant" && (
+          <section className="persistent-chat-bar" aria-label="Persistent stage assistant">
+            <div className="persistent-chat-context">
+              <MessageSquareText size={18} aria-hidden="true" />
+              <span>
+                <strong>Stage Assistant</strong>
+                <em>
+                  {activeStageConfig.title} / {currentDocument.type}
+                </em>
+              </span>
+            </div>
+
+            {uploadedDocuments.length > 0 && (
+              <div className="attached-documents compact" aria-label="Attached documents">
+                {uploadedDocuments.map((document) => (
+                  <span key={document.id}>
+                    <FileText size={14} aria-hidden="true" />
+                    <strong>{document.name}</strong>
+                    <em>{document.size}</em>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${document.name}`}
+                      title={`Remove ${document.name}`}
+                      onClick={() => removeUploadedDocument(document.id)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <ReplyContextPill
+              context={composerReplyContext}
+              onClear={() => setActiveReplyContext({ kind: "normal" })}
+            />
+            <QuestionSuggestionChips
+              suggestions={composerQuestionSuggestions}
+              onSelect={applyComposerSuggestion}
+            />
+
+            <div className="persistent-chat-input">
+              <input
+                ref={fileInputRef}
+                className="file-input"
+                type="file"
+                multiple
+                accept=".pdf,.doc,.docx,.md,.txt,.csv,.xlsx,.xls,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/gif,image/webp"
+                onChange={handleDocumentUpload}
+                aria-label="Upload documents"
+              />
+              <button
+                className="upload-button"
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Upload documents"
+                aria-label="Upload documents"
+              >
+                <Paperclip size={18} aria-hidden="true" />
+              </button>
+              <textarea
+                ref={assistantTextareaRef}
+                placeholder={composerPlaceholder(activeStage, composerReplyContext)}
+                aria-label="Message"
+                value={draftMessage}
+                onChange={(event) => setDraftMessage(event.target.value)}
+                onPaste={(event) => void handleComposerPaste(event)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    sendDraftMessage();
+                  }
+                }}
+              />
+              <button
+                className="send-button"
+                type="button"
+                title="Send message"
+                aria-label="Send message"
+                onClick={sendDraftMessage}
+                disabled={isStreaming}
+              >
+                <Send size={18} aria-hidden="true" />
+              </button>
+              <button className="open-assistant-button" type="button" onClick={() => setWorkspaceMode("assistant")}>
+                Open chat
+              </button>
+            </div>
+          </section>
+        )}
+
+        <aside className="captured-rail" aria-label="Captured so far">
+          <div className="captured-header">
+            <div>
+              <span className="mini-label">Captured so far</span>
+              <h2>{activeClarification ? "Blocked" : `${interviewCompletion}%`}</h2>
+            </div>
+            <span>
+	              {activeClarification
+	                ? "Inputs captured; answer still needed"
+	                : `${selectedInterviewProgress ? effectiveAnsweredRequiredCount : reviewedCount}/${
+	                    selectedInterviewProgress?.requiredCount ?? currentDocument.sections.length
+	                  } required`}
+            </span>
+          </div>
+          <div className="captured-progress" aria-hidden="true">
+            <span style={{ width: `${interviewCompletion}%` }} />
+          </div>
+          {activeClarification && (
+            <div className="captured-blocker-callout" role="status">
+              <strong>Answer still needed</strong>
+              <span>{activeClarificationQuestions[0] ?? "The agent needs clarification before it can continue."}</span>
+            </div>
+          )}
+
+          <section className="captured-block">
+            <h3>Current target</h3>
+            <dl>
+              <div>
+                <dt>Document</dt>
+                <dd>{currentDocument.type}</dd>
+              </div>
+              <div>
+                <dt>Section</dt>
+                <dd>{selectedSection.title}</dd>
+              </div>
+              <div>
+                <dt>Status</dt>
+                <dd>{currentStatus}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <CurrentProcessCard history={processHistory} process={activeProcess} />
+
+          <section className="captured-block">
+            <h3>Required inputs</h3>
+            {selectedInterviewProgress?.fields.length ? (
+              <div className="captured-field-checklist">
+                {selectedInterviewProgress.fields.map((field) => {
+                  const answerText = field.answer?.answer ?? field.reusedAnswer?.answer ?? "";
+                  const fieldAnswered = field.effectiveAnswered ?? field.answered;
+                  const shouldCollapseAnswer = fieldAnswered && answerText.length > 180;
+                  return (
+                    <div className={fieldAnswered ? "answered" : ""} key={field.fieldId}>
+                      <QualityIcon state={fieldAnswered ? "pass" : "open"} />
+                      <span>
+                        <strong>{field.label}</strong>
+                        {field.reusedAnswer ? (
+                          <small>
+                            Reused from {field.reusedAnswer.sourceSectionTitle ?? field.reusedAnswer.sourceSectionId}
+                          </small>
+                        ) : null}
+                        {shouldCollapseAnswer ? (
+                          <details className="captured-evidence-details">
+                            <summary>View captured answer</summary>
+                            <em>{answerText}</em>
+                          </details>
+                        ) : (
+                          <em>{fieldAnswered ? answerText : field.question}</em>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p>No interview inputs are configured for this section.</p>
+            )}
+          </section>
+
+          <section className="captured-block">
+            <h3>Next missing input</h3>
+            <p>{effectiveNextMissingField?.question ?? "All required inputs are captured for this section."}</p>
+          </section>
+
+          <section className="captured-block">
+            <h3>Pending decisions</h3>
+            {visiblePendingActions.length > 0 ? (
+              <div className="captured-action-list">
+                {visiblePendingActions.slice(0, 4).map((action) => (
+                  <button key={action.id} type="button" onClick={() => openActionTarget(action, { focusRail: true })}>
+                    <strong>{action.title}</strong>
+                    {isClarificationAction(action) && firstClarificationQuestion(action) ? (
+                      <em>{firstClarificationQuestion(action)}</em>
+                    ) : null}
+                    <span>{formatActionStatus(action)}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p>No pending governed decisions.</p>
+            )}
+          </section>
+
+          <section className="captured-block">
+            <h3>Quick actions</h3>
+            <div className="captured-action-list">
+              <button type="button" onClick={() => setWorkspaceMode("document")}>Open document</button>
+              <button type="button" onClick={() => setWorkspaceMode("actions")}>Review actions</button>
+              <button type="button" onClick={() => setWorkspaceMode("ado")}>Open ADO</button>
+            </div>
+          </section>
+        </aside>
       </div>
 
       {commandPaletteOpen && (
@@ -5111,6 +6688,7 @@ function App() {
         </div>
       )}
 
+      {false && (
       <section className="chat-dock" aria-label="Persistent chat composer">
         <div className="chat-dock-context">
           <div>
@@ -5140,8 +6718,10 @@ function App() {
                     </span>
                   )}
                   <WebhookSourceLine source={action.payload.webhookSource} />
+                  <AgentSourceLine source={action.payload.agentSource} />
                   <BmadSourceLine source={action.payload.bmadSource} />
                   <WebhookCommentBlock action={action} />
+                  <ClarificationBlock action={action} />
                   <PolicyHold action={action} />
                   {action.payload.documentReady === false && (
                     <span className="document-ready-inline-warning">
@@ -5157,7 +6737,11 @@ function App() {
                     </div>
                   ) : null}
                 </div>
-                {isWebhookCommentTriageAction(action) ? (
+                {isClarificationAction(action) ? (
+                  <button type="button" onClick={() => answerClarificationAction(action)}>
+                    Answer in chat
+                  </button>
+                ) : isWebhookCommentTriageAction(action) ? (
                   <button
                     type="button"
                     disabled={triagingActionIds.has(action.id)}
@@ -5168,14 +6752,28 @@ function App() {
                 ) : (
                   <button
                     type="button"
-                    disabled={action.payload.documentReady === false || isPolicyBlocked(action)}
+                    disabled={
+                      busyActionIds.has(action.id) ||
+                      action.payload.documentReady === false ||
+                      isPolicyBlocked(action)
+                    }
                     onClick={() => void applyProposedAction(action)}
                   >
-                    Apply
+                    {busyActionIds.has(action.id) ? "Applying..." : "Apply"}
                   </button>
                 )}
-                <button type="button" onClick={() => void rejectProposedAction(action)}>
-                  Reject
+                <button
+                  type="button"
+                  disabled={busyActionIds.has(action.id)}
+                  onClick={() => void rejectProposedAction(action)}
+                >
+                  {busyActionIds.has(action.id)
+                    ? isClarificationAction(action)
+                      ? "Dismissing..."
+                      : "Rejecting..."
+                    : isClarificationAction(action)
+                      ? "Dismiss"
+                      : "Reject"}
                 </button>
               </div>
             ))}
@@ -5231,7 +6829,8 @@ function App() {
             <Paperclip size={20} aria-hidden="true" />
           </button>
           <textarea
-            placeholder={composerPlaceholder(activeStage)}
+            ref={assistantTextareaRef}
+            placeholder={composerPlaceholder(activeStage, composerReplyContext)}
             aria-label="Message"
             value={draftMessage}
             onChange={(event) => setDraftMessage(event.target.value)}
@@ -5255,6 +6854,7 @@ function App() {
           </button>
         </div>
       </section>
+      )}
     </main>
   );
 }
@@ -5272,6 +6872,7 @@ function ProjectContextControl({
   newProjectName,
   onAdoOrganizationUrlChange,
   onAdoProjectSearchQueryChange,
+  onClearDownstreamStages,
   onCreateProject,
   onDeleteProject,
   onNewProjectNameChange,
@@ -5294,6 +6895,7 @@ function ProjectContextControl({
   newProjectName: string;
   onAdoOrganizationUrlChange: (value: string) => void;
   onAdoProjectSearchQueryChange: (value: string) => void;
+  onClearDownstreamStages: () => void;
   onCreateProject: () => void;
   onDeleteProject: (project: LocalProject) => void;
   onNewProjectNameChange: (value: string) => void;
@@ -5461,6 +7063,18 @@ function ProjectContextControl({
               New project
             </button>
           </div>
+
+          <section className="project-maintenance" aria-label="Project maintenance">
+            <div>
+              <span className="mini-label">Reset delivery content</span>
+              <strong>Clear Stages 2-4</strong>
+              <p>Keep Stage 1 standards and project metadata; clear downstream drafts, diagrams, QA, traceability, and pending proposals.</p>
+            </div>
+            <button type="button" onClick={onClearDownstreamStages} disabled={Boolean(busyAction)}>
+              <RefreshCcw size={14} aria-hidden="true" />
+              {busyAction === "clear-stages" ? "Clearing" : "Clear"}
+            </button>
+          </section>
 
           {message && <p className="project-message">{message}</p>}
         </div>
@@ -5910,8 +7524,213 @@ function AdoProjectPanel({
   );
 }
 
+function PublishStatusPill({ status }: { status?: "proposed" | "approved" | "published" }) {
+  if (!status) {
+    return null;
+  }
+  const label =
+    status === "published"
+      ? "Published to ADO"
+      : status === "approved"
+        ? "Approved for publish — not in ADO yet"
+        : "Proposed";
+  return <span className={`publish-status-pill ${status}`}>{label}</span>;
+}
+
 function StatusPill({ status }: { status: SectionStatus }) {
   return <span className={`status-pill ${status.toLowerCase().replace(/\s+/g, "-")}`}>{status}</span>;
+}
+
+function ReplyContextPill({
+  context,
+  onClear,
+}: {
+  context: ReplyContext;
+  onClear: () => void;
+}) {
+  if (context.kind === "normal") {
+    return null;
+  }
+
+  return (
+    <div className={`reply-context-pill ${context.kind}`} role="status">
+      <MessageSquareText size={14} aria-hidden="true" />
+      <span>
+        <strong>{context.label}</strong>
+        {context.question ? (
+          <em>{context.question}</em>
+        ) : context.kind === "clarification" ? (
+          <em>Your next message will answer this question and resume the agent.</em>
+        ) : null}
+        {context.kind === "interview_field" && <small>Your next message will be captured for this section.</small>}
+        {context.kind === "clarification" && <small>The specialist resumes after you send your answer.</small>}
+      </span>
+      {context.kind === "clarification" && (
+        <button type="button" onClick={onClear} aria-label="Cancel clarification answer context">
+          <X size={13} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function QuestionSuggestionChips({
+  suggestions,
+  onSelect,
+}: {
+  onSelect: (suggestion: string) => void;
+  suggestions: string[];
+}) {
+  if (!suggestions.length) {
+    return null;
+  }
+
+  return (
+    <div className="question-suggestion-block" aria-label="Prompt suggestions for this answer">
+      <span>Prompt suggestions</span>
+      <div>
+        {suggestions.map((suggestion) => (
+          <button key={suggestion} type="button" onClick={() => onSelect(suggestion)}>
+            {suggestion}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ClarificationTaskCard({
+  action,
+  onAnswer,
+  onReview,
+}: {
+  action: ProposedAction;
+  onAnswer: () => void;
+  onReview: () => void;
+}) {
+  const clarification = action.payload.clarification;
+  if (!clarification) {
+    return null;
+  }
+  const documentId = getActionDocumentId(action);
+  const sectionId = getActionSectionId(action);
+
+  return (
+    <section className="clarification-task-card central-clarification-panel" aria-label="Pending clarification question">
+      <div className="central-clarification-heading">
+        <div>
+          <span className="mini-label">Clarification needed before drafting</span>
+          <h3>
+            Answer {clarification.questions.length} question{clarification.questions.length === 1 ? "" : "s"} for{" "}
+            {action.payload.sectionTitle ?? sectionId ?? "this section"}
+          </h3>
+        </div>
+        <span>{action.payload.agentSource?.agentRole?.replace(/_/g, " ") ?? "Stage specialist"}</span>
+      </div>
+      <dl className="clarification-target-list">
+        <div>
+          <dt>Target</dt>
+          <dd>
+            {documentId ?? "Current document"} / {action.payload.sectionTitle ?? sectionId ?? "Current section"}
+          </dd>
+        </div>
+      </dl>
+      <div className="clarification-question-block">
+        <strong>Questions to answer</strong>
+        <ol className="clarification-numbered-questions">
+          {clarification.questions.map((question, index) => (
+            <li key={question}>
+              <span>Question {index + 1}</span>
+              <p>{question}</p>
+            </li>
+          ))}
+        </ol>
+      </div>
+      {clarification.requiredEvidence.length > 0 && (
+        <div className="clarification-evidence-block">
+          <strong>Evidence needed</strong>
+          <p>{clarification.requiredEvidence.join("; ")}</p>
+        </div>
+      )}
+      <p className="clarification-answer-hint">
+        Answer these in one chat message. Numbered answers are fine; the agent will resume from your response.
+      </p>
+      {action.rationale ? (
+        <details className="clarification-rationale">
+          <summary>Why this is needed</summary>
+          <p>{action.rationale}</p>
+        </details>
+      ) : null}
+      <div className="central-clarification-actions">
+        <button className="primary-action" type="button" onClick={onAnswer}>
+          Answer these questions in chat
+        </button>
+        <button type="button" onClick={onReview}>
+          Review in Actions
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function AssistantQuestionCard({
+  action,
+  busy,
+  onAnswer,
+  onDismiss,
+  onReview,
+}: {
+  action: ProposedAction;
+  busy: boolean;
+  onAnswer: () => void;
+  onDismiss: () => void;
+  onReview: () => void;
+}) {
+  const clarification = action.payload.clarification;
+  if (!clarification) {
+    return null;
+  }
+  const documentId = getActionDocumentId(action);
+  const sectionId = getActionSectionId(action);
+
+  return (
+    <section className="assistant-question-card" aria-label="Open assistant question">
+      <div className="assistant-question-heading">
+        <div>
+          <span className="mini-label">Assistant question still open</span>
+          <h3>{action.payload.sectionTitle ?? sectionId ?? "Question from the assistant"}</h3>
+        </div>
+        <span>{busy ? "Answer received" : formatActionStatus(action)}</span>
+      </div>
+      <p className="assistant-question-target">
+        Target: {documentId ?? "Current document"} / {action.payload.sectionTitle ?? sectionId ?? "Current section"}
+      </p>
+      <ol className="assistant-question-list">
+        {clarification.questions.map((question, index) => (
+          <li key={question}>
+            <span>Question {index + 1}</span>
+            <p>{question}</p>
+          </li>
+        ))}
+      </ol>
+      {clarification.requiredEvidence.length > 0 && (
+        <p className="assistant-question-evidence">
+          Evidence needed: {clarification.requiredEvidence.join("; ")}
+        </p>
+      )}
+      <div className="assistant-question-actions">
+        <button className="primary-action" type="button" onClick={onAnswer}>
+          Answer in chat
+        </button>
+        <button type="button" onClick={onReview}>
+          Review in Actions
+        </button>
+        <button type="button" onClick={onDismiss} disabled={busy}>
+          {busy ? "Dismissing..." : "Dismiss question"}
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function SectionSyncPill({ sync }: { sync: SectionSyncMetadata }) {
@@ -5969,6 +7788,19 @@ function BmadSourceLine({ source }: { source?: ProposedAction["payload"]["bmadSo
   );
 }
 
+function AgentSourceLine({ source }: { source?: ProposedAction["payload"]["agentSource"] }) {
+  if (!source) {
+    return null;
+  }
+
+  return (
+    <span className="agent-source-line" title={source.handoffReason}>
+      <Sparkles size={12} aria-hidden="true" />
+      Agent {source.agentRole.replace(/_/g, " ")} · {source.skillId} · {source.stageKey}
+    </span>
+  );
+}
+
 function WebhookCommentBlock({ action }: { action: ProposedAction }) {
   const comment = action.payload.comment ?? action.payload.webhookSource?.comment;
   if (!comment) {
@@ -5979,6 +7811,41 @@ function WebhookCommentBlock({ action }: { action: ProposedAction }) {
     <div className="webhook-comment-card">
       <span className="mini-label">Source comment</span>
       <p>{comment}</p>
+    </div>
+  );
+}
+
+function ClarificationBlock({ action }: { action: ProposedAction }) {
+  const clarification = action.payload.clarification;
+  if (!clarification) {
+    return null;
+  }
+
+  return (
+    <div className="clarification-card">
+      <span className="mini-label">
+        {clarification.status === "answered" ? "Clarification answered" : "Clarification requested"}
+      </span>
+      <ul>
+        {clarification.questions.map((question) => (
+          <li key={question}>{question}</li>
+        ))}
+      </ul>
+      {clarification.requiredEvidence.length > 0 && (
+        <p>
+          <strong>Evidence needed:</strong> {clarification.requiredEvidence.join("; ")}
+        </p>
+      )}
+      {clarification.answerText && (
+        <p>
+          <strong>Answer:</strong> {clarification.answerText}
+        </p>
+      )}
+      {clarification.resumedActionId && (
+        <p>
+          <strong>Resumed action:</strong> {clarification.resumedActionId}
+        </p>
+      )}
     </div>
   );
 }
@@ -6017,6 +7884,100 @@ function AgentStepsTrace({ live, steps }: { live: boolean; steps: AgentStepView[
       </summary>
       {list}
     </details>
+  );
+}
+
+function StageStatusBadge({ status }: { status: StageJourneyStatus }) {
+  return <small className={`stage-status ${status.toLowerCase().replace(/\s+/g, "-")}`}>{status}</small>;
+}
+
+function ProcessPill({ process }: { process?: ActiveProcess }) {
+  if (!process) {
+    return (
+      <div className="process-pill idle" aria-live="polite">
+        <CheckCircle2 size={15} aria-hidden="true" />
+        <span>Ready</span>
+      </div>
+    );
+  }
+  const Icon = process.status === "error" ? AlertTriangle : process.status === "waiting" ? Clock3 : LoaderCircle;
+  return (
+    <div className={`process-pill ${process.status}`} aria-live="polite">
+      <Icon size={15} aria-hidden="true" />
+      <span>{process.label}</span>
+    </div>
+  );
+}
+
+function ProcessStrip({ process }: { process?: ActiveProcess }) {
+  if (!process) {
+    return null;
+  }
+  return (
+    <section className={`process-strip ${process.status}`} aria-label="Current process" aria-live="polite">
+      <div>
+        <span className="mini-label">Current process</span>
+        <strong>{process.label}</strong>
+        <p>{process.detail}</p>
+      </div>
+      {typeof process.progress === "number" && (
+        <div
+          className="process-progress"
+          role="progressbar"
+          aria-label={process.label}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={process.progress}
+        >
+          <span style={{ width: `${process.progress}%` }} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CurrentProcessCard({
+  history,
+  process,
+}: {
+  history: ProcessResult[];
+  process?: ActiveProcess;
+}) {
+  return (
+    <section className="captured-block process-card" aria-label="Current process status">
+      <h3>Current process</h3>
+      {process ? (
+        <div className={`process-card-body ${process.status}`}>
+          <div className="process-card-heading">
+            <ProcessPill process={process} />
+            {process.next && <p>{process.next}</p>}
+          </div>
+          <ol className="process-step-list">
+            {process.steps.map((step) => (
+              <li className={step.status} key={step.label}>
+                <span aria-hidden="true" />
+                {step.label}
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : (
+        <div className="process-card-body idle">
+          <ProcessPill />
+          <p>No process is running. The stage specialist is ready for the next answer or command.</p>
+        </div>
+      )}
+      {history.length > 0 && (
+        <div className="process-history" aria-label="Recent process history">
+          <strong>Recent</strong>
+          {history.map((item) => (
+            <span className={item.status} key={item.id}>
+              {item.label} · {item.detail}
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -6115,11 +8076,13 @@ function SectionVisualList({
   onRender,
   paragraphIndex,
   placement,
+  renderingVisualIds,
   visuals,
 }: {
   onRender?: (visual: SectionVisual) => void;
   paragraphIndex?: number;
   placement: SectionVisualPlacement;
+  renderingVisualIds?: Set<string>;
   visuals: SectionVisual[];
 }) {
   const filtered = visuals.filter(
@@ -6135,7 +8098,12 @@ function SectionVisualList({
   return (
     <div className="section-visual-list">
       {filtered.map((visual) => (
-        <SectionVisualCard key={visual.id} visual={visual} onRender={onRender} />
+        <SectionVisualCard
+          key={visual.id}
+          visual={visual}
+          onRender={onRender}
+          rendering={renderingVisualIds?.has(visual.id) ?? false}
+        />
       ))}
     </div>
   );
@@ -6143,9 +8111,11 @@ function SectionVisualList({
 
 function SectionVisualCard({
   onRender,
+  rendering,
   visual,
 }: {
   onRender?: (visual: SectionVisual) => void;
+  rendering?: boolean;
   visual: SectionVisual;
 }) {
   const canLoadFile = visual.kind === "image" || visual.renderStatus === "rendered";
@@ -6168,8 +8138,8 @@ function SectionVisualCard({
             </a>
           )}
           {visual.kind === "plantuml" && visual.renderStatus !== "rendered" && onRender && (
-            <button type="button" onClick={() => onRender(visual)}>
-              Render
+            <button type="button" disabled={rendering} onClick={() => onRender(visual)}>
+              {rendering ? "Rendering..." : "Render"}
             </button>
           )}
         </div>
@@ -6616,6 +8586,23 @@ function confidenceTone(confidence: number) {
 }
 
 function formatProposedActionPreview(action: ProposedAction) {
+  if (isClarificationAction(action)) {
+    const clarification = action.payload.clarification;
+    if (!clarification) {
+      return "The agent needs additional information before it can continue.";
+    }
+    return [
+      clarification.status === "answered" ? "Clarification answered." : "Answer these questions in chat to resume the agent:",
+      ...clarification.questions.map((question) => `- ${question}`),
+      clarification.requiredEvidence.length
+        ? `Required evidence: ${clarification.requiredEvidence.join("; ")}`
+        : undefined,
+      clarification.answerText ? `Answer: ${clarification.answerText}` : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   if (isWebhookCommentTriageAction(action)) {
     return "No document change has been drafted yet. Triage this comment with the agent to create a governed proposal.";
   }
@@ -6683,8 +8670,19 @@ function formatDerivedPlanSummary(action: ProposedAction) {
 }
 
 function formatActionStatus(action: ProposedAction) {
+  if (isClarificationAction(action)) {
+    if (action.status === "rejected") {
+      return "dismissed";
+    }
+    return action.payload.clarification?.status === "answered" ? "answered" : "waiting";
+  }
   if (action.payload.derivedWorkItemPlan) {
-    return action.payload.derivedWorkItemPlan.publishStatus;
+    const publishStatus = action.payload.derivedWorkItemPlan.publishStatus;
+    return publishStatus === "approved"
+      ? "approved for publish"
+      : publishStatus === "published"
+        ? "published to ADO"
+        : publishStatus;
   }
   if (action.type === "triage_webhook_comment" && action.payload.commentInteraction?.status === "triaged") {
     return "triaged";
@@ -6699,6 +8697,12 @@ function formatActionStatus(action: ProposedAction) {
 }
 
 function formatActionTimestamp(action: ProposedAction) {
+  if (isClarificationAction(action) && action.status === "applied" && action.appliedAt) {
+    return `Answered ${formatTimestamp(action.appliedAt)}`;
+  }
+  if (isClarificationAction(action) && action.status === "rejected" && action.appliedAt) {
+    return `Dismissed ${formatTimestamp(action.appliedAt)}`;
+  }
   if (action.appliedAt) {
     return `Applied ${formatTimestamp(action.appliedAt)}`;
   }
@@ -6726,6 +8730,466 @@ function getActionSectionId(action: ProposedAction) {
 
 function isWebhookCommentTriageAction(action: ProposedAction) {
   return action.type === "triage_webhook_comment";
+}
+
+function isClarificationAction(action: ProposedAction) {
+  return action.type === "request_clarification";
+}
+
+function firstClarificationQuestion(action?: ProposedAction) {
+  return action?.payload.clarification?.questions.find((question) => question.trim())?.trim();
+}
+
+function actionTargetsStage(
+  action: ProposedAction,
+  stageKey: StageKey,
+  documentsByStageState: Record<StageKey, DocumentConfig[]>,
+) {
+  if (action.payload.agentSource?.stageKey === stageKey || action.payload.bmadSource?.stageKey === stageKey) {
+    return true;
+  }
+  const documentId = getActionDocumentId(action);
+  if (!documentId) {
+    return false;
+  }
+  return (documentsByStageState[stageKey] ?? []).some(
+    (document) => document.id === documentId || logicalArtifactId(document.id) === logicalArtifactId(documentId),
+  );
+}
+
+function formatGovernanceMessage(message: string, visibleAssistantQuestion?: ProposedAction) {
+  const question = firstClarificationQuestion(visibleAssistantQuestion);
+  if (
+    question &&
+    /\b(?:needs clarification|Answer (?:the )?clarification|clarification before drafting)\b/i.test(message)
+  ) {
+    return `Assistant question still open: ${question}`;
+  }
+  return message;
+}
+
+function isGovernedContentProposal(action: ProposedAction) {
+  if (isClarificationAction(action) || isWebhookCommentTriageAction(action)) {
+    return false;
+  }
+  return Boolean(
+    action.payload.body?.length ||
+      action.payload.paragraph?.trim() ||
+      action.payload.documentDraft?.length ||
+      action.payload.visualDrafts?.length ||
+      action.payload.bddDrafts?.length ||
+      action.payload.derivedWorkItemPlan,
+  );
+}
+
+function sameActionTarget(left: ProposedAction, right: ProposedAction) {
+  const leftDocumentId = getActionDocumentId(left);
+  const leftSectionId = getActionSectionId(left);
+  const rightDocumentId = getActionDocumentId(right);
+  const rightSectionId = getActionSectionId(right);
+  return Boolean(leftDocumentId && leftSectionId && leftDocumentId === rightDocumentId && leftSectionId === rightSectionId);
+}
+
+function clarificationStillNeedsAnswer(
+  action: ProposedAction,
+  pendingActions: ProposedAction[],
+  interviewProgress: StageInterviewProgress[],
+) {
+  if (!isClarificationAction(action) || action.payload.clarification?.status === "answered") {
+    return false;
+  }
+
+  const documentId = getActionDocumentId(action);
+  const sectionId = getActionSectionId(action);
+  if (clarificationCoveredByEffectiveContext(action, interviewProgress)) {
+    return false;
+  }
+  const sectionReady = Boolean(
+    documentId &&
+      sectionId &&
+      interviewProgress.some(
+        (progress) =>
+	          (progress.documentId === documentId ||
+	            logicalArtifactId(progress.documentId) === logicalArtifactId(documentId)) &&
+	          progress.sectionId === sectionId &&
+	          (progress.effectiveReady ?? progress.ready),
+	      ),
+  );
+  const hasReplacementProposal = pendingActions.some(
+    (candidate) =>
+      candidate.id !== action.id &&
+      candidate.status === "pending" &&
+      sameActionTarget(action, candidate) &&
+      isGovernedContentProposal(candidate),
+  );
+
+  return !sectionReady && !hasReplacementProposal;
+}
+
+function clarificationCoveredByEffectiveContext(action: ProposedAction, interviewProgress: StageInterviewProgress[]) {
+  if (!isClarificationAction(action)) {
+    return false;
+  }
+  const documentId = getActionDocumentId(action);
+  const sectionId = getActionSectionId(action);
+  const progress = interviewProgress.find(
+    (item) =>
+      documentId &&
+      sectionId &&
+      (item.documentId === documentId || logicalArtifactId(item.documentId) === logicalArtifactId(documentId)) &&
+      item.sectionId === sectionId,
+  );
+  if (!progress?.reusedAnswers?.length) {
+    return false;
+  }
+  const questions = action.payload.clarification?.questions ?? [];
+  if (!questions.length) {
+    return false;
+  }
+  return questions.every((question) => questionCoveredByReusableContext(question, progress));
+}
+
+function questionCoveredByReusableContext(question: string, progress: StageInterviewProgress) {
+  if (!progress.reusedAnswers?.length) {
+    return false;
+  }
+  const normalized = question.toLowerCase();
+  const asksForSharedSource =
+    /\bbusiness problem\b/.test(normalized) ||
+    /\bopportunity\b/.test(normalized) ||
+    /\bsource document\b/.test(normalized) ||
+    /\bsource sections?\b/.test(normalized) ||
+    /\bground(?:ed|ing)?\b/.test(normalized) ||
+    /\bstakeholder\b/.test(normalized);
+  const asksForSectionOutcome =
+    /\bmeasurable\b/.test(normalized) ||
+    /\bsuccess measure\b/.test(normalized) ||
+    /\bacceptance criter/i.test(question) ||
+    /\bscope boundary\b/.test(normalized) ||
+    /\bbr-id\b/.test(normalized);
+  return asksForSharedSource && !asksForSectionOutcome;
+}
+
+function buildStageJourneyStatuses({
+  documentsByStageState,
+  interviewProgress,
+  monitorFindings,
+  pendingActions,
+  sectionStatuses,
+}: {
+  documentsByStageState: Record<StageKey, DocumentConfig[]>;
+  interviewProgress: StageInterviewProgress[];
+  monitorFindings: MonitorFinding[];
+  pendingActions: ProposedAction[];
+  sectionStatuses: Record<string, Record<string, SectionStatus>>;
+}): Record<StageKey, StageJourneyStatus> {
+  return stages.reduce(
+    (accumulator, stage) => {
+      const documents = documentsByStageState[stage.key] ?? [];
+      const documentIds = new Set(documents.map((document) => document.id));
+      const sectionKeys = new Set(
+        documents.flatMap((document) => document.sections.map((section) => `${document.id}:${section.id}`)),
+      );
+      const statuses = documents.flatMap((document) =>
+        document.sections.map((section) => sectionStatuses[document.id]?.[section.id] ?? section.status),
+      );
+      const stagePendingActions = pendingActions.filter((action) => {
+        const documentId = getActionDocumentId(action);
+        const sectionId = getActionSectionId(action);
+        return (
+          (documentId && documentIds.has(documentId)) ||
+          (documentId && sectionId && sectionKeys.has(`${documentId}:${sectionId}`)) ||
+          action.payload.agentSource?.stageKey === stage.key ||
+          action.payload.bmadSource?.stageKey === stage.key
+        );
+      });
+      const blocked =
+        monitorFindings.some((finding) => finding.stageKey === stage.key && finding.severity === "critical") ||
+        stagePendingActions.some((action) =>
+          clarificationStillNeedsAnswer(action, pendingActions, interviewProgress),
+        );
+	      const stageInterview = interviewProgress.filter((progress) => progress.stageKey === stage.key);
+	      const hasCapturedInput = stageInterview.some(
+	        (progress) => (progress.effectiveAnsweredRequiredCount ?? progress.answeredRequiredCount) > 0,
+	      );
+	      const hasReadyInterview = stageInterview.some((progress) => progress.effectiveReady ?? progress.ready);
+
+      accumulator[stage.key] = blocked
+        ? "Blocked"
+        : statuses.length > 0 && statuses.every((status) => status === "Approved")
+          ? "Approved"
+          : stagePendingActions.length > 0 || hasReadyInterview
+            ? "Ready for review"
+            : statuses.some((status) => status === "Reviewed" || status === "Approved" || status === "AI-generated") ||
+                hasCapturedInput
+              ? "In progress"
+              : "Not started";
+      return accumulator;
+    },
+    {} as Record<StageKey, StageJourneyStatus>,
+  );
+}
+
+function deriveActiveProcess({
+  activeStage,
+  activeStageConfig,
+  adoBusyAction,
+  governanceMessage,
+  isStreaming,
+  monitorScanning,
+  projectBusyAction,
+  selectedSection,
+  triagingActionIds,
+  uploadedDocuments,
+  waitingClarification,
+}: {
+  activeStage: StageKey;
+  activeStageConfig: StageConfig;
+  adoBusyAction: string;
+  governanceMessage: string;
+  isStreaming: boolean;
+  monitorScanning: boolean;
+  projectBusyAction: string;
+  selectedSection: Section;
+  triagingActionIds: Set<string>;
+  uploadedDocuments: UploadedDocument[];
+  waitingClarification?: ProposedAction;
+}): ActiveProcess | undefined {
+  const upload = uploadedDocuments.find((document) => document.indexingStatus === "uploading");
+  if (upload) {
+    return {
+      detail: upload.name,
+      id: `uploading-${upload.id}`,
+      kind: "uploading",
+      label: "Uploading source document",
+      next: "The workbench will extract text and prepare the document for indexing.",
+      progress: 25,
+      status: "running",
+      steps: documentIntakeSteps("uploading"),
+    };
+  }
+
+  const indexing = uploadedDocuments.find((document) => document.indexingStatus === "indexing");
+  if (indexing) {
+    return {
+      detail: indexing.name,
+      id: `indexing-${indexing.id}`,
+      kind: "indexing_document",
+      label: stageDocumentProcessLabel(activeStage, "indexing"),
+      next: "Captured evidence will be available to the stage specialist.",
+      progress: 62,
+      status: "running",
+      steps: documentIntakeSteps("indexing"),
+    };
+  }
+
+  const uploadError = uploadedDocuments.find((document) =>
+    /failed|error|could not|upload failed|indexing failed/i.test(document.indexingStatus ?? ""),
+  );
+  if (uploadError) {
+    return {
+      detail: `${uploadError.name}: ${uploadError.indexingStatus}`,
+      id: `upload-error-${uploadError.id}`,
+      kind: "error",
+      label: "Document intake needs attention",
+      next: "The upload is still visible. Retry indexing or continue with extracted text if available.",
+      status: "error",
+      steps: documentIntakeSteps("error"),
+    };
+  }
+
+  if (isStreaming) {
+    return {
+      detail: `${activeStageConfig.owner} is working on ${selectedSection.title}.`,
+      id: `chat-${activeStage}`,
+      kind: "chat_streaming",
+      label: stageDocumentProcessLabel(activeStage, "streaming"),
+      next: "The output will appear as a governed proposal or a focused follow-up question.",
+      status: "running",
+      steps: stageProcessSteps(activeStage),
+    };
+  }
+
+  if (triagingActionIds.size > 0) {
+    return {
+      detail: "The agent is interpreting a webhook comment into a governed proposal.",
+      id: "triage-comment",
+      kind: "creating_proposal",
+      label: "Triaging comment with agent",
+      next: "A generated proposal will appear in Actions for review.",
+      status: "running",
+      steps: proposalSteps("drafting"),
+    };
+  }
+
+  if (projectBusyAction) {
+    return projectBusyProcess(projectBusyAction);
+  }
+
+  if (adoBusyAction) {
+    return adoBusyProcess(adoBusyAction);
+  }
+
+  if (monitorScanning) {
+    return {
+      detail: "Checking open readiness, alignment, and governance findings.",
+      id: "monitor-scan",
+      kind: "syncing_ado",
+      label: "Scanning monitors",
+      next: "Open findings will refresh when the scan completes.",
+      status: "running",
+      steps: [
+        { label: "Collecting workbench state", status: "done" },
+        { label: "Checking findings", status: "active" },
+        { label: "Refreshing monitor list", status: "pending" },
+      ],
+    };
+  }
+
+  if (waitingClarification) {
+    return {
+      detail: waitingClarification.title,
+      id: `waiting-${waitingClarification.id}`,
+      kind: "waiting_for_human",
+      label: "Question waiting for your answer",
+      next: "Answer in chat to resume the same stage specialist.",
+      status: "waiting",
+      steps: [
+        { label: "Question asked", status: "done" },
+        { label: "Human answer needed", status: "active" },
+        { label: "Resume proposal drafting", status: "pending" },
+      ],
+    };
+  }
+
+  if (/failed|could not|blocked|error/i.test(governanceMessage)) {
+    return {
+      detail: governanceMessage,
+      id: "governance-error",
+      kind: "error",
+      label: "Action needs attention",
+      next: "Review the message, then retry or adjust the input.",
+      status: "error",
+      steps: [{ label: "Action failed", status: "error" }],
+    };
+  }
+
+  return undefined;
+}
+
+function stageDocumentProcessLabel(stage: StageKey, mode: "indexing" | "streaming") {
+  if (mode === "indexing") {
+    if (stage === "standards") return "Reading standard";
+    if (stage === "business") return "Reading BRS/FRS source";
+    if (stage === "hla") return "Checking architecture evidence";
+    return "Reading QA evidence";
+  }
+  if (stage === "standards") return "Standards specialist is preparing guidance";
+  if (stage === "business") return "Business specialist is drafting a proposal";
+  if (stage === "hla") return "Architecture specialist is drafting a proposal";
+  return "QA specialist is drafting a proposal";
+}
+
+function documentIntakeSteps(active: "uploading" | "indexing" | "error"): ProcessStep[] {
+  return [
+    { label: "Uploading", status: active === "uploading" ? "active" : active === "error" ? "error" : "done" },
+    { label: "Extracting text", status: active === "uploading" ? "pending" : active === "error" ? "error" : "done" },
+    { label: "Indexing", status: active === "indexing" ? "active" : active === "error" ? "error" : "pending" },
+    { label: "Capturing evidence", status: active === "indexing" ? "pending" : active === "error" ? "pending" : "pending" },
+  ];
+}
+
+function proposalSteps(active: "drafting" | "applying" | "done" | "error"): ProcessStep[] {
+  return [
+    { label: "Reviewing evidence", status: active === "drafting" ? "active" : "done" },
+    { label: "Creating proposal", status: active === "drafting" ? "active" : active === "error" ? "error" : "done" },
+    { label: "Waiting for Apply", status: active === "done" ? "done" : active === "applying" ? "active" : "pending" },
+  ];
+}
+
+function stageProcessSteps(stage: StageKey): ProcessStep[] {
+  if (stage === "standards") {
+    return [
+      { label: "Reading standard", status: "done" },
+      { label: "Checking gate coverage", status: "active" },
+      { label: "Preparing standards proposal", status: "pending" },
+    ];
+  }
+  if (stage === "business") {
+    return [
+      { label: "Reading BRS/FRS", status: "done" },
+      { label: "Capturing requirement evidence", status: "active" },
+      { label: "Checking acceptance criteria", status: "pending" },
+      { label: "Proposal ready", status: "pending" },
+    ];
+  }
+  if (stage === "hla") {
+    return [
+      { label: "Checking requirement readiness", status: "done" },
+      { label: "Drafting architecture decision", status: "active" },
+      { label: "Rendering diagram if needed", status: "pending" },
+    ];
+  }
+  return [
+    { label: "Checking requirement coverage", status: "done" },
+    { label: "Drafting BDD scenarios", status: "active" },
+    { label: "Waiting for evidence", status: "pending" },
+  ];
+}
+
+function projectBusyProcess(action: string): ActiveProcess {
+  const isPull = action.startsWith("ado-pull:");
+  const label =
+    action === "clear-stages"
+      ? "Clearing downstream stages"
+      : action === "ado-search"
+        ? "Searching ADO projects"
+        : isPull
+          ? "Pulling ADO project"
+          : action === "create"
+            ? "Creating project"
+            : action === "delete"
+              ? "Deleting project"
+              : "Updating project";
+  return {
+    detail: isPull ? action.replace("ado-pull:", "") : "Project workspace operation is running.",
+    id: `project-${action}`,
+    kind: action === "ado-search" || isPull ? "syncing_ado" : "applying_action",
+    label,
+    next: action === "clear-stages" ? "Stage 1 standards and project metadata will be preserved." : "The project context will refresh when complete.",
+    status: "running",
+    steps: [
+      { label: "Validating request", status: "done" },
+      { label, status: "active" },
+      { label: "Refreshing workbench", status: "pending" },
+    ],
+  };
+}
+
+function adoBusyProcess(action: string): ActiveProcess {
+  const label =
+    action === "publish"
+      ? "Publishing to ADO"
+      : action === "import"
+        ? "Importing from ADO"
+        : action === "resolve"
+          ? "Resolving ADO project"
+          : action === "create"
+            ? "Creating ADO project"
+            : "Syncing ADO";
+  return {
+    detail: "Azure DevOps operation is in progress.",
+    id: `ado-${action}`,
+    kind: "syncing_ado",
+    label,
+    next: action === "publish" ? "Wiki/work item links will appear after sync." : "ADO metadata will update when complete.",
+    status: "running",
+    steps: [
+      { label: "Preparing payload", status: "done" },
+      { label, status: "active" },
+      { label: "Updating workbench refs", status: "pending" },
+    ],
+  };
 }
 
 function upsertGovernedAction(actions: ProposedAction[], action: ProposedAction) {
@@ -6834,7 +9298,85 @@ function formatTimestamp(value: string) {
   }).format(new Date(value));
 }
 
-function composerPlaceholder(stage: StageKey) {
+function previewText(value: string, limit = 120) {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (normalized.length <= limit) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(0, limit - 1)).trim()}...`;
+}
+
+function buildInterviewAnswerSuggestions(field: StageInterviewField, sectionTitle: string) {
+  const normalizedQuestion = field.question.toLowerCase();
+  const normalizedLabel = field.label.toLowerCase();
+  const sectionHint = sectionTitle.replace(/\s+/g, " ").trim();
+
+  if (
+    normalizedQuestion.includes("business problem") ||
+    normalizedQuestion.includes("opportunity") ||
+    normalizedLabel.includes("source") ||
+    normalizedLabel.includes("problem")
+  ) {
+    return [
+      `Problem/opportunity: [describe the pain or opportunity]. Impact: [who is affected]. Evidence: [source document or stakeholder].`,
+      `The ${sectionHint} should address [problem], because [business impact]. The authoritative source is [document/owner].`,
+      `Context: [current state]. Gap: [what is missing or inefficient]. Desired change: [what the project should enable].`,
+    ];
+  }
+
+  if (
+    normalizedQuestion.includes("measurable") ||
+    normalizedQuestion.includes("objective") ||
+    normalizedQuestion.includes("success measure") ||
+    normalizedQuestion.includes("acceptance")
+  ) {
+    return [
+      `Objective: [specific outcome]. Measure: [KPI/target]. Traceability: [BR/source/reference].`,
+      `Success means [observable result] by [timeframe], measured by [metric/evidence], owned by [role/team].`,
+      `Acceptance: [condition that must be true]. Scope boundary: includes [in scope]; excludes [out of scope].`,
+    ];
+  }
+
+  if (
+    normalizedQuestion.includes("scope") ||
+    normalizedQuestion.includes("stakeholder") ||
+    normalizedQuestion.includes("authoritative") ||
+    normalizedQuestion.includes("boundary")
+  ) {
+    return [
+      `Scope: includes [capabilities/processes]; excludes [out-of-scope areas]. Stakeholders: [owners/users/approvers].`,
+      `Authoritative source: [document or owner]. Boundary: [what this section covers]. Acceptance evidence: [how it will be verified].`,
+      `For ${sectionHint}, treat [source/owner] as authoritative; assumptions are [assumptions], and open risks are [risks].`,
+    ];
+  }
+
+  return [
+    `Answer: [direct response]. Evidence: [source/owner]. Traceability: [requirement, BR ID, or section].`,
+    `For ${sectionHint}: [fact or decision]. Rationale: [why]. Open issue: [anything still unknown].`,
+    `Use [source] as evidence. The expected outcome is [outcome], with [constraint or acceptance criterion].`,
+  ];
+}
+
+function buildClarificationAnswerSuggestions(questions: string[]) {
+  if (!questions.length) {
+    return [];
+  }
+
+  const numberedAnswer = questions.map((question, index) => `${index + 1}. ${question} [your answer]`).join("\n");
+  return [
+    numberedAnswer,
+    questions.map((question, index) => `Q${index + 1}: ${question}\nA${index + 1}: [your answer]`).join("\n"),
+    `Use this answer as governed evidence: [summarize the decision, source, scope, and any remaining assumptions].`,
+  ];
+}
+
+function composerPlaceholder(stage: StageKey, context: ReplyContext = { kind: "normal" }) {
+  if (context.kind === "clarification") {
+    return context.question ? `Answer: ${previewText(context.question, 90)}` : "Answer the numbered clarification questions...";
+  }
+  if (context.kind === "interview_field") {
+    return context.question ? `Answer: ${previewText(context.question, 90)}` : "Answer the current stage question...";
+  }
   if (stage === "standards") {
     return "Ask about templates, gates, patterns, or quality rules";
   }
