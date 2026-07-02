@@ -48,6 +48,7 @@ import {
   getQaEvidence,
   getSection,
   getSectionSyncMetadata,
+  getStageInterviewProgress,
   getTraceabilityMap,
   getUpload,
   getWorkbench,
@@ -2368,6 +2369,78 @@ test("stage interview asks section-specific questions for key sections in every 
     questionFor("brs", "exec-summary", "source"),
     /business problem, requirement, stakeholder, or source document/i,
   );
+});
+
+test("stage interview reuses cross-document source context instead of repeating questions", () => {
+  const db = tempDb();
+
+  // Capture source evidence once, in the BRS Executive Summary.
+  upsertStageInterviewAnswer(db, {
+    answer: "Grounded in the retail bundle purchase BRS shared by the business owner for MTN Zambia channels.",
+    documentId: "brs",
+    fieldId: "brs.exec-summary.source",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+  });
+
+  // The FRS source question is covered by reuse; only the outcome remains.
+  const frsProgress = getStageInterviewProgress(db, "default-project", { documentId: "frs", sectionId: "overview" });
+  assert.equal(frsProgress?.effectiveAnsweredRequiredCount, 1);
+  assert.match(frsProgress?.effectiveNextMissingField?.fieldId ?? "", /\.outcome$/);
+  const reused = frsProgress?.reusedAnswers?.[0];
+  assert.equal(reused?.sourceSectionId, "exec-summary");
+  assert.ok(reused?.sourceSectionTitle, "cross-document reuse names its source");
+  assert.match(reused?.reuseReason ?? "", /reused/i);
+
+  // Upstream evidence also grounds HLA, but the section-specific outcome is still asked.
+  const hlaProgress = getStageInterviewProgress(db, "default-project", { documentId: "hla-pack", sectionId: "context" });
+  assert.equal(
+    hlaProgress?.fields.find((field) => field.fieldId.endsWith(".source"))?.effectiveAnswered,
+    true,
+  );
+  assert.equal(hlaProgress?.effectiveReady, false);
+  assert.match(hlaProgress?.effectiveNextMissingField?.fieldId ?? "", /\.outcome$/);
+
+  closeDatabase(db);
+});
+
+test("stage interview reuse prefers same-document sources and never flows downstream answers upstream", () => {
+  const db = tempDb();
+
+  // A downstream QA answer must not pre-answer upstream business questions.
+  upsertStageInterviewAnswer(db, {
+    answer: "QA traces to the approved FR-001 acceptance criteria with UAT evidence from the pilot run.",
+    documentId: "qa-assurance",
+    fieldId: "qa-assurance.qa-strategy.source",
+    projectId: "default-project",
+    sectionId: "qa-strategy",
+    stageKey: "quality",
+  });
+  const brsProgress = getStageInterviewProgress(db, "default-project", { documentId: "brs", sectionId: "problem" });
+  assert.equal(brsProgress?.reusedAnswers?.length ?? 0, 0);
+
+  // With both a same-document and a cross-document candidate, same-document wins.
+  upsertStageInterviewAnswer(db, {
+    answer: "Grounded in the retail bundle purchase BRS shared by the business owner for MTN Zambia channels.",
+    documentId: "brs",
+    fieldId: "brs.exec-summary.source",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+  });
+  upsertStageInterviewAnswer(db, {
+    answer: "FRS journeys are grounded in the omnichannel bundle purchase journey maps from discovery.",
+    documentId: "frs",
+    fieldId: "frs.journeys.source",
+    projectId: "default-project",
+    sectionId: "journeys",
+    stageKey: "business",
+  });
+  const actorsProgress = getStageInterviewProgress(db, "default-project", { documentId: "frs", sectionId: "actors" });
+  assert.equal(actorsProgress?.reusedAnswers?.[0]?.sourceSectionId, "journeys");
+
+  closeDatabase(db);
 });
 
 test("stage interview captures one answer without creating a proposal until required inputs are complete", async () => {

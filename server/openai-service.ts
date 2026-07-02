@@ -1277,8 +1277,11 @@ function buildInterviewQuestionMessage(
   if (!effectiveNextField) {
     return "I have enough captured information for this section. I can now draft a governed proposal for review.";
   }
+  const reusedSource = progress.reusedAnswers?.[0]?.sourceSectionTitle ?? progress.reusedAnswers?.[0]?.sourceSectionId;
   const reused = progress.reusedAnswers?.length
-    ? `I reused ${progress.reusedAnswers.length} source/context answer${progress.reusedAnswers.length === 1 ? "" : "s"} from another section in this document.`
+    ? `I reused ${progress.reusedAnswers.length} source/context answer${
+        progress.reusedAnswers.length === 1 ? "" : "s"
+      } you already gave${reusedSource ? ` (from ${reusedSource})` : ""}, so I won't ask that again.`
     : undefined;
   return [
     options.capturedFromAttachments
@@ -1841,7 +1844,7 @@ export function buildSystemPrompt(context: ChatContext) {
     "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
     "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",
     "Clarification loop: when critical required inputs or evidence are missing and a defensible proposal cannot be drafted, set requiresAnswerBeforeProposal to true, put direct questions in clarifyingQuestions, and leave documentDraft, visualDrafts, and bddDrafts empty. When gaps are non-critical, set requiresAnswerBeforeProposal to false, include questions in assistantMessage, and draft only what is defensible.",
-    "Section memory: Stage interview progress may include reusedAnswers and effective* fields from sibling sections in the same document. Treat reused source/context answers as grounding evidence and do not ask the same source/context question again; still ask for genuinely section-specific outcomes when missing.",
+    "Cross-document memory: Stage interview progress may include reusedAnswers and effective* fields drawn from sibling sections and from earlier documents in this project (BRS grounds FRS, HLA, and QA). Treat reused source/context answers as grounding evidence and never re-ask a source/context question the owner already answered anywhere in the project; still ask for genuinely section-specific outcomes when missing.",
     "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",
     "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
     "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"clarifyingQuestions\":[\"question\"],\"requiresAnswerBeforeProposal\":false,\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",

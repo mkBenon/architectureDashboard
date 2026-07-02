@@ -1179,12 +1179,17 @@ export function listStageInterviewProgress(db: WorkbenchDb, projectId: string): 
             logicalArtifactId(answer.documentId) === logicalArtifactId(document.id) &&
             answer.sectionId === section.id,
         ),
-        answers.filter(
-          (answer) =>
-            answer.projectId === answerProjectId &&
-            logicalArtifactId(answer.documentId) === logicalArtifactId(document.id) &&
-            answer.stageKey === document.stageKey,
-        ),
+        // Reuse pool: project documents may reuse source evidence captured
+        // anywhere in the project (cross-document memory); the org-wide
+        // standards scope stays isolated to its own documents.
+        document.stageKey === "standards"
+          ? answers.filter(
+              (answer) =>
+                answer.projectId === answerProjectId &&
+                logicalArtifactId(answer.documentId) === logicalArtifactId(document.id) &&
+                answer.stageKey === document.stageKey,
+            )
+          : answers.filter((answer) => answer.projectId === projectId),
       );
     }),
   );

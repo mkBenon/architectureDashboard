@@ -364,6 +364,18 @@ export function buildInterviewProposalPrompt(progress: StageInterviewProgress, s
   ].join("\n");
 }
 
+// Delivery order of the governed stages. Source evidence may flow forward
+// (BRS grounds FRS, HLA, QA) but never backward — a QA answer must not
+// pre-answer a business question.
+const STAGE_ORDER: Record<StageKey, number> = { standards: 0, business: 1, hla: 2, quality: 3 };
+
+// Cross-document reuse names its source so reviewers can trace it.
+const SEED_SECTION_LABELS = new Map<string, string>(
+  documentsSeed.flatMap((document) =>
+    document.sections.map((section) => [`${document.id}.${section.id}`, `${document.title} · ${section.title}`] as const),
+  ),
+);
+
 function findReusableAnswerForField(
   document: DocumentLike,
   section: SectionLike,
@@ -376,26 +388,41 @@ function findReusableAnswerForField(
   }
 
   const logicalDocumentId = logicalArtifactId(document.id);
-  const candidate = allAnswers.find(
+  const candidates = allAnswers.filter(
     (answer) =>
-      answer.stageKey === document.stageKey &&
-      logicalArtifactId(answer.documentId) === logicalDocumentId &&
-      answer.sectionId !== section.id &&
       answer.projectId &&
       isReusableSourceFieldId(answer.fieldId) &&
-      isReusableAnswerText(answer.answer),
+      isReusableAnswerText(answer.answer) &&
+      (STAGE_ORDER[answer.stageKey] ?? Number.POSITIVE_INFINITY) <= STAGE_ORDER[document.stageKey] &&
+      !(logicalArtifactId(answer.documentId) === logicalDocumentId && answer.sectionId === section.id),
   );
+  // Prefer the closest evidence: same document, then same stage, then the
+  // nearest upstream stage. Within a tier, allAnswers arrives newest-first.
+  const tier = (answer: StageInterviewAnswer) =>
+    logicalArtifactId(answer.documentId) === logicalDocumentId
+      ? 0
+      : answer.stageKey === document.stageKey
+        ? 1
+        : 1 + STAGE_ORDER[document.stageKey] - STAGE_ORDER[answer.stageKey];
+  const candidate = [...candidates].sort((a, b) => tier(a) - tier(b))[0];
 
   if (!candidate) {
     return undefined;
   }
 
+  const isSameDocument = logicalArtifactId(candidate.documentId) === logicalDocumentId;
+  const candidateLogicalDocumentId = logicalArtifactId(candidate.documentId);
   return {
     ...candidate,
-    reuseReason: "Same-document source/context evidence is reusable across sections.",
+    reuseReason: isSameDocument
+      ? "Same-document source/context evidence is reusable across sections."
+      : `Source evidence captured earlier in this project is reused as grounding context; section-specific outcomes are still asked explicitly.`,
     sourceFieldId: candidate.fieldId,
     sourceSectionId: candidate.sectionId,
-    sourceSectionTitle: sectionTitleById.get(candidate.sectionId),
+    sourceSectionTitle: isSameDocument
+      ? sectionTitleById.get(candidate.sectionId)
+      : SEED_SECTION_LABELS.get(`${candidateLogicalDocumentId}.${candidate.sectionId}`) ??
+        `${candidateLogicalDocumentId} · ${candidate.sectionId}`,
     targetFieldId: field.fieldId,
   };
 }
