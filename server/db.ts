@@ -4373,6 +4373,20 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
           sectionId: selectedSection.id,
         })
       : undefined;
+  const pendingDraftAction =
+    currentDocument && selectedSection
+      ? listPendingActions(db, projectId).find((action) => {
+          if (action.type !== "replace_section_body" && action.type !== "append_section_paragraph") {
+            return false;
+          }
+          const actionDocumentId = action.payload.documentId ?? action.payload.targetDocumentId;
+          const actionSectionId = action.payload.sectionId ?? action.payload.targetSectionId;
+          return (
+            actionSectionId === selectedSection.id &&
+            (!actionDocumentId || logicalArtifactId(actionDocumentId) === logicalArtifactId(currentDocument.id))
+          );
+        })
+      : undefined;
 
   return {
     activeStage,
@@ -4384,6 +4398,9 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
     interviewProgress,
     opco: DEFAULT_OPCO,
     pendingProposal: context.pendingProposal,
+    pendingSectionDraft: pendingDraftAction
+      ? { actionId: pendingDraftAction.id, title: pendingDraftAction.title, type: pendingDraftAction.type }
+      : undefined,
     projectId,
     selectedSectionId: selectedSection?.id,
     summary: {

@@ -487,6 +487,10 @@ export type ChatContext = {
   interviewProgress?: StageInterviewProgress;
   opco: typeof DEFAULT_OPCO;
   pendingProposal?: PendingProposalContext;
+  // A draft proposal already awaiting human Apply/Reject for the selected
+  // section. Guards the assistant against re-asking clarifying questions for
+  // work that is simply waiting on review.
+  pendingSectionDraft?: { actionId: string; title: string; type: ProposedAction["type"] };
   selectedSectionId?: string;
   projectId?: string;
   role?: string;

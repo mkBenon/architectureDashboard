@@ -23,6 +23,15 @@ export const AssistantAnswerSchema = z.object({
   confidence: z.number(),
   documentDraft: z.array(z.string()),
   requiresAnswerBeforeProposal: z.boolean(),
+  // Drafts targeting several sections of the current document at once (e.g.
+  // populating a document from an uploaded source). Each entry becomes its own
+  // governed proposal; sectionId must come from the stage document outline.
+  sectionDrafts: z.array(
+    z.object({
+      paragraphs: z.array(z.string()),
+      sectionId: z.string(),
+    }),
+  ),
   visualDrafts: z.array(
     z.object({
       altText: z.string(),
@@ -74,6 +83,7 @@ export function parseAssistantAnswer(text: string): AssistantAnswer | undefined 
     const answer = { ...result.data, confidence: clampConfidence(result.data.confidence) };
     const score =
       (answer.documentDraft.some((item) => item.trim()) ? 4 : 0) +
+      (answer.sectionDrafts.some((draft) => draft.paragraphs.some((item) => item.trim())) ? 4 : 0) +
       (answer.bddDrafts.length ? 4 : 0) +
       (answer.visualDrafts.length ? 4 : 0) +
       (answer.assistantMessage.trim() ? 1 : 0);
@@ -135,6 +145,7 @@ export function isAdviceOnlyAnswer(answer: AssistantAnswer) {
   return (
     !isBlockingClarificationAnswer(answer) &&
     !answer.documentDraft.some((paragraph) => paragraph.trim()) &&
+    !answer.sectionDrafts.some((draft) => draft.paragraphs.some((paragraph) => paragraph.trim())) &&
     answer.bddDrafts.length === 0 &&
     answer.visualDrafts.length === 0
   );

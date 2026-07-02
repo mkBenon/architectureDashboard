@@ -100,6 +100,7 @@ import { triageWebhookCommentAction } from "../server/comment-triage.js";
 import { attemptSectionApproval, validateDocumentGate } from "../server/governance.js";
 import { validateDocumentReadyText } from "../server/document-readiness.js";
 import {
+  buildSectionDraftActions,
   buildSystemPrompt,
   buildDeterministicAssistantResult,
   generateAssistantText,
@@ -2371,6 +2372,310 @@ test("stage interview asks section-specific questions for key sections in every 
   );
 });
 
+test("assistant answers can carry drafts for multiple sections", () => {
+  const parsed = parseAssistantAnswer(
+    JSON.stringify({
+      assistantMessage: "Drafted three sections from the source document.",
+      bddDrafts: [],
+      citations: ["BRS source document"],
+      clarifyingQuestions: [],
+      confidence: 0.85,
+      documentDraft: [],
+      requiresAnswerBeforeProposal: false,
+      sectionDrafts: [
+        { paragraphs: ["The problem is inconsistent bundle purchases."], sectionId: "problem" },
+        { paragraphs: ["Reduce failed purchases by 20% by Q4 2026."], sectionId: "objectives" },
+      ],
+      visualDrafts: [],
+    }),
+  );
+  assert.equal(parsed?.sectionDrafts.length, 2);
+  assert.equal(parsed?.sectionDrafts[0].sectionId, "problem");
+  assert.equal(parsed ? isAdviceOnlyAnswer(parsed) : undefined, false);
+});
+
+test("section drafts expand into one governed proposal per valid section", () => {
+  const db = tempDb();
+  const context = buildChatContext(db, {
+    activeStage: "business",
+    currentDocumentId: "brs",
+    projectId: "default-project",
+    selectedSectionId: "exec-summary",
+  });
+  const structured = {
+    assistantMessage: "I drafted the problem and objectives sections from the uploaded BRS.",
+    bddDrafts: [],
+    citations: ["Uploaded BRS source"],
+    clarifyingQuestions: [],
+    confidence: 0.9,
+    documentDraft: [],
+    requiresAnswerBeforeProposal: false,
+    sectionDrafts: [
+      {
+        paragraphs: ["The business problem is inconsistent bundle purchase completion across digital and assisted channels."],
+        sectionId: "problem",
+      },
+      {
+        paragraphs: ["Reduce failed bundle purchases by 20% by Q4 2026, measured through monthly CDR reconciliation."],
+        sectionId: "objectives",
+      },
+      { paragraphs: ["Bogus content for a section that does not exist."], sectionId: "not-a-real-section" },
+    ],
+    visualDrafts: [],
+  };
+
+  const actions = buildSectionDraftActions(structured, context);
+  assert.equal(actions.length, 2, "unknown section ids are dropped");
+  assert.deepEqual(
+    actions.map((action) => action.payload.sectionId),
+    ["problem", "objectives"],
+  );
+  for (const action of actions) {
+    assert.equal(action.type, "replace_section_body");
+    assert.equal(action.payload.documentId, "brs");
+    assert.ok(action.payload.body?.length, "body carries the draft paragraphs");
+    assert.ok(action.payload.policy, "each proposal is policy-evaluated");
+    assert.equal(action.payload.confidence, 0.9);
+    assert.ok(action.title.length > 0);
+  }
+
+  closeDatabase(db);
+});
+
+test("a source document populates interview evidence across multiple sections", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-multisection-upload-"));
+  const sourcePath = path.join(sourceDir, "bundle-brs.txt");
+  fs.writeFileSync(
+    sourcePath,
+    "Bundle Purchase BRS. Problem: customers cannot buy eligible bundles consistently across digital and assisted channels. " +
+      "Objectives: reduce failed purchases by 20% by Q4 2026 measured monthly. Scope: prepaid and postpaid retail bundles " +
+      "across app, web, and assisted channels; enterprise plans are excluded. Stakeholders: digital channels team, care operations, " +
+      "billing platform owner. Risks: billing integration delays and consent management dependencies.",
+  );
+  const upload = createUploadRecord(db, {
+    localPath: sourcePath,
+    mimeType: "text/plain",
+    originalName: "BUNDLE PURCHASE BUSINESS REQUIREMENTS SPECIFICATION.txt",
+    projectId: "default-project",
+    size: 2048,
+  });
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "exec-summary",
+    stageKey: "business",
+    title: "BRS multi-section intake",
+  });
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const actions: ProposedAction[] = [];
+    let assistantText = "";
+    await streamAssistantResponse(
+      db,
+      {
+        attachments: undefined,
+        context: {
+          attachedUploadIds: [String(upload.id)],
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: true,
+          projectId: "default-project",
+          selectedSectionId: "exec-summary",
+        },
+        prompt: "Use the uploaded business requirements document to populate all sections of the BRS.",
+        sessionId: String(session.id),
+      } as never,
+      {
+        onAction: (action) => actions.push(action),
+        onDelta: (delta) => {
+          assistantText += delta;
+        },
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+
+    const brsProgress = listStageInterviewProgress(db, "default-project").filter(
+      (progress) => logicalArtifactId(progress.documentId) === "brs",
+    );
+    const sectionsWithAnswers = brsProgress.filter((progress) => progress.answeredRequiredCount > 0);
+    assert.ok(
+      sectionsWithAnswers.length >= 3,
+      `evidence captured for multiple sections (got ${sectionsWithAnswers.length})`,
+    );
+    assert.equal(actions.length, 0, "deterministic capture reports readiness instead of fabricating drafts");
+    assert.match(assistantText, /ready to draft|captured/i);
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("clarification is not asked again once interview answers cover the section", () => {
+  const db = tempDb();
+  patchSection(db, "brs", "problem", { body: [] });
+  upsertStageInterviewAnswer(db, {
+    answer: "Customers cannot buy eligible bundles consistently across digital and assisted channels.",
+    documentId: "brs",
+    fieldId: "brs.problem.source",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+  });
+  upsertStageInterviewAnswer(db, {
+    answer: "Quantify failed purchase attempts per month, revenue impact, and affected customer segments.",
+    documentId: "brs",
+    fieldId: "brs.problem.outcome",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+  });
+
+  const context = buildChatContext(db, {
+    activeStage: "business",
+    currentDocumentId: "brs",
+    projectId: "default-project",
+    selectedSectionId: "problem",
+  });
+  const result = buildDeterministicAssistantResult("Ask me what you need for the business problem section", context, db);
+  assert.notEqual(result.action.type, "request_clarification");
+
+  closeDatabase(db);
+});
+
+test("a pending draft for the section suppresses repeated clarification requests", () => {
+  const db = tempDb();
+  patchSection(db, "brs", "problem", { body: [] });
+  const session = createChatSession(db, {
+    documentId: "brs",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+    title: "Draft session",
+  });
+  insertProposedAction(db, {
+    payload: {
+      assistantMessage: "Draft ready for review.",
+      body: ["The business problem is inconsistent bundle purchase completion across channels."],
+      documentId: "brs",
+      documentReady: true,
+      documentReadyBlockers: [],
+      sectionId: "problem",
+      status: "AI-generated",
+    },
+    projectId: "default-project",
+    rationale: "Review the draft before it is applied.",
+    sessionId: session.id,
+    title: "Replace AI draft for Business Problem / Opportunity",
+    type: "replace_section_body",
+  });
+
+  const context = buildChatContext(db, {
+    activeStage: "business",
+    currentDocumentId: "brs",
+    projectId: "default-project",
+    selectedSectionId: "problem",
+  });
+  assert.equal(context.pendingSectionDraft?.type, "replace_section_body");
+  const result = buildDeterministicAssistantResult("Draft the business problem section", context, db);
+  assert.notEqual(result.action.type, "request_clarification");
+
+  closeDatabase(db);
+});
+
+test("a new clarification supersedes the older pending clarification for the same section", async () => {
+  const db = tempDb();
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  patchSection(db, "brs", "problem", { body: [] });
+
+  const streamClarification = async (sessionTitle: string) => {
+    const session = createChatSession(db, {
+      documentId: "brs",
+      projectId: "default-project",
+      sectionId: "problem",
+      stageKey: "business",
+      title: sessionTitle,
+    });
+    await streamAssistantResponse(
+      db,
+      {
+        context: {
+          currentDocumentId: "brs",
+          currentRole: "Functional Analyst",
+          interviewMode: false,
+          projectId: "default-project",
+          selectedSectionId: "problem",
+        },
+        prompt: "Ask me what information is missing before drafting this section.",
+        sessionId: String(session.id),
+      },
+      {
+        onAction: () => undefined,
+        onDelta: () => undefined,
+        onDone: () => undefined,
+        onStep: () => undefined,
+      },
+    );
+  };
+
+  try {
+    delete process.env.OPENAI_API_KEY;
+    await streamClarification("First session");
+    await streamClarification("Second session");
+
+    const pendingClarifications = getWorkbench(db, "default-project").pendingActions.filter(
+      (action) =>
+        action.type === "request_clarification" &&
+        (action.payload.sectionId ?? action.payload.targetSectionId) === "problem",
+    );
+    assert.equal(pendingClarifications.length, 1, "older duplicate clarifications are superseded");
+  } finally {
+    if (previousApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = previousApiKey;
+    }
+    closeDatabase(db);
+  }
+});
+
+test("clarifying questions drop what captured answers already cover", () => {
+  const db = tempDb();
+  patchSection(db, "brs", "problem", { body: [] });
+  upsertStageInterviewAnswer(db, {
+    answer: "Customers cannot buy eligible bundles consistently across digital and assisted channels.",
+    documentId: "brs",
+    fieldId: "brs.problem.source",
+    projectId: "default-project",
+    sectionId: "problem",
+    stageKey: "business",
+  });
+
+  const context = buildChatContext(db, {
+    activeStage: "business",
+    currentDocumentId: "brs",
+    projectId: "default-project",
+    selectedSectionId: "problem",
+  });
+  const result = buildDeterministicAssistantResult("Ask me what you need for this section", context, db);
+  assert.equal(result.action.type, "request_clarification");
+  const questions = result.action.payload.clarification?.questions ?? [];
+  assert.ok(questions.length > 0);
+  assert.ok(
+    !questions.some((question) => /business problem or opportunity/i.test(question)),
+    "the already-answered source question is not asked again",
+  );
+
+  closeDatabase(db);
+});
+
 test("stage interview reuses cross-document source context instead of repeating questions", () => {
   const db = tempDb();
 
@@ -3436,6 +3741,7 @@ test("structured assistant answers parse with zod, clamp confidence, and self-ch
       confidence: 3.2,
       documentDraft: ["The initiative improves digital self-service."],
       requiresAnswerBeforeProposal: false,
+      sectionDrafts: [],
       visualDrafts: [],
     }),
   );
@@ -3452,6 +3758,7 @@ test("structured assistant answers parse with zod, clamp confidence, and self-ch
       confidence: 0.4,
       documentDraft: [],
       requiresAnswerBeforeProposal: true,
+      sectionDrafts: [],
       visualDrafts: [],
     }),
   );
@@ -3831,6 +4138,7 @@ test("parseAssistantAnswer survives concatenated JSON objects and keeps the rich
     confidence: 0.7,
     documentDraft: ["", ""],
     requiresAnswerBeforeProposal: false,
+    sectionDrafts: [],
     visualDrafts: [],
   });
   const real = JSON.stringify({
@@ -3841,6 +4149,7 @@ test("parseAssistantAnswer survives concatenated JSON objects and keeps the rich
     confidence: 0.86,
     documentDraft: ["The service sits behind the MTN API gateway and fronts DAAS."],
     requiresAnswerBeforeProposal: false,
+    sectionDrafts: [],
     visualDrafts: [],
   });
 
@@ -4207,6 +4516,7 @@ test("advice-only structured answers are detected so no proposal is created", ()
     confidence: 0.9,
     documentDraft: [],
     requiresAnswerBeforeProposal: false,
+    sectionDrafts: [],
     visualDrafts: [],
   };
   const parsedAdvice = parseAssistantAnswer(JSON.stringify(advice));

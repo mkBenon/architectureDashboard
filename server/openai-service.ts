@@ -1,7 +1,13 @@
 import OpenAI from "openai";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop, type AgentToolEvent } from "./agent/loop.js";
-import { clampConfidence, isAdviceOnlyAnswer, isBlockingClarificationAnswer, parseAssistantAnswer } from "./agent/schema.js";
+import {
+  clampConfidence,
+  isAdviceOnlyAnswer,
+  isBlockingClarificationAnswer,
+  parseAssistantAnswer,
+  type AssistantAnswer,
+} from "./agent/schema.js";
 import { evaluateAgentActionPolicy, getAutonomyLevel } from "./agent/policy.js";
 import { applyStageAgentRouting, selectStageAgentRouting, stageAgentSourceMetadata } from "./agent/supervisor.js";
 import { evaluateSkillProposalType, formatStageSkillForPrompt } from "./agent/stage-skills.js";
@@ -20,6 +26,8 @@ import {
   HttpError,
   insertChatMessage,
   insertProposedAction,
+  listPendingActions,
+  listStageInterviewProgress,
   listUploads,
   logicalArtifactId,
   listReferenceMaterials,
@@ -123,11 +131,52 @@ export async function streamAssistantResponse(
   let interviewSource: ProposedActionPayload["interviewSource"] | undefined;
 
   if (!pendingClarification && promptScopedContext.interviewMode !== false) {
+    // Whole-document intent with an attached/recent source: capture interview
+    // evidence for every section of the current document in one pass, then
+    // report which sections are ready to draft.
+    if (isMultiSectionIntent(prompt)) {
+      const multiCapture = captureInterviewAnswersAcrossSections(db, prompt, promptScopedContext, {
+        actorRole: chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
+        messageId: userMessage.id,
+        projectId,
+        sessionId,
+      });
+      if (multiCapture) {
+        await streamText(multiCapture.message, callbacks.onDelta);
+        const assistantMessage = insertChatMessage(db, {
+          role: "assistant",
+          sessionId,
+          text: multiCapture.message,
+        });
+        callbacks.onStep({
+          detail: JSON.stringify({
+            capturedSectionIds: multiCapture.capturedSectionIds,
+            readySectionIds: multiCapture.readySectionIds,
+          }),
+          label: "Captured evidence across document sections",
+          name: "stage_interview.capture_document",
+          ordinal: 1,
+          status: "ok",
+        });
+        callbacks.onDone({ messageId: assistantMessage.id, source: "fallback", text: multiCapture.message });
+        return;
+      }
+      // Everything is already captured: steer generation to draft every ready
+      // section in one turn (one governed proposal per section) instead of
+      // letting the single-section interview branch narrow the request.
+      const multiPrompt = buildMultiSectionDraftPrompt(db, promptScopedContext, projectId);
+      if (multiPrompt) {
+        generationPrompt = multiPrompt;
+      }
+    }
+    const multiSectionDrafting = generationPrompt !== prompt;
     const progress = getStageInterviewProgress(db, projectId, {
       documentId: promptScopedContext.currentDocumentId,
       sectionId: promptScopedContext.selectedSectionId,
     });
-    if ((progress?.effectiveReady ?? progress?.ready) && isDraftCommandPrompt(prompt)) {
+    if (multiSectionDrafting) {
+      // Multi-section drafting continues below with the rewritten prompt.
+    } else if ((progress?.effectiveReady ?? progress?.ready) && isDraftCommandPrompt(prompt)) {
       promptScopedContext = {
         ...promptScopedContext,
         interviewProgress: progress,
@@ -280,7 +329,7 @@ export async function streamAssistantResponse(
       status: recorded.status,
     });
   };
-  const { action: actionDraft, source, text } = await streamAssistantGeneration(
+  const { action: actionDraft, actions: multiActionDrafts, source, text } = await streamAssistantGeneration(
     db,
     generationPrompt,
     specialistContext,
@@ -302,17 +351,18 @@ export async function streamAssistantResponse(
     source: "supervisor",
     status: "completed",
   });
-  let createdAction: ProposedAction | undefined;
-  if (actionDraft) {
+  const actionDraftsToCreate = multiActionDrafts?.length ? multiActionDrafts : actionDraft ? [actionDraft] : [];
+  const createdActions: ProposedAction[] = [];
+  for (const draftToCreate of actionDraftsToCreate) {
     const governedActionDraft = interviewSource
       ? {
-          ...actionDraft,
+          ...draftToCreate,
           payload: {
-            ...actionDraft.payload,
+            ...draftToCreate.payload,
             interviewSource,
           },
         }
-      : actionDraft;
+      : draftToCreate;
     const action = insertProposedAction(db, {
       messageId: assistantMessage.id,
       payload: governedActionDraft.payload,
@@ -327,23 +377,51 @@ export async function streamAssistantResponse(
       action,
       chatContext.currentRole ?? chatContext.role,
     );
-    createdAction = autoApplied ? autoApplied.action : action;
-    callbacks.onAction(createdAction);
+    const finalAction = autoApplied ? autoApplied.action : action;
+    createdActions.push(finalAction);
+    callbacks.onAction(finalAction);
   }
-  if (createdAction && createdAction.type !== "request_clarification" && !pendingClarification) {
-    const staleClarification = findPendingClarificationAction(db, {
-      documentId: createdAction.payload.documentId ?? createdAction.payload.targetDocumentId ?? promptScopedContext.currentDocumentId,
-      projectId,
-      sectionId: createdAction.payload.sectionId ?? createdAction.payload.targetSectionId ?? promptScopedContext.selectedSectionId,
-      sessionId,
-      stageKey: promptScopedContext.activeStage,
-    });
-    if (staleClarification) {
-      rejectProposedAction(
-        db,
-        staleClarification.id,
-        chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
-      );
+  const createdAction: ProposedAction | undefined = createdActions[0];
+  if (!pendingClarification) {
+    for (const created of createdActions) {
+      if (created.type === "request_clarification") {
+        continue;
+      }
+      const staleClarification = findPendingClarificationAction(db, {
+        documentId: created.payload.documentId ?? created.payload.targetDocumentId ?? promptScopedContext.currentDocumentId,
+        projectId,
+        sectionId: created.payload.sectionId ?? created.payload.targetSectionId ?? promptScopedContext.selectedSectionId,
+        sessionId,
+        stageKey: promptScopedContext.activeStage,
+      });
+      if (staleClarification) {
+        rejectProposedAction(
+          db,
+          staleClarification.id,
+          chatContext.currentRole ?? chatContext.role ?? "Functional Analyst",
+        );
+      }
+    }
+  }
+  // A fresh clarification supersedes older pending ones for the same section
+  // (any session): only one open question set per section, never a pile-up.
+  if (createdAction?.type === "request_clarification") {
+    const targetDocumentId =
+      createdAction.payload.documentId ?? createdAction.payload.targetDocumentId ?? promptScopedContext.currentDocumentId;
+    const targetSectionId =
+      createdAction.payload.sectionId ?? createdAction.payload.targetSectionId ?? promptScopedContext.selectedSectionId;
+    for (const action of listPendingActions(db, projectId)) {
+      if (action.id === createdAction.id || action.type !== "request_clarification") {
+        continue;
+      }
+      const actionDocumentId = action.payload.documentId ?? action.payload.targetDocumentId;
+      const actionSectionId = action.payload.sectionId ?? action.payload.targetSectionId;
+      if (
+        actionSectionId === targetSectionId &&
+        (!actionDocumentId || !targetDocumentId || logicalArtifactId(actionDocumentId) === logicalArtifactId(targetDocumentId))
+      ) {
+        rejectProposedAction(db, action.id, chatContext.currentRole ?? chatContext.role ?? "Functional Analyst");
+      }
     }
   }
   if (pendingClarification) {
@@ -388,6 +466,7 @@ async function streamAssistantGeneration(
   onStep?: (event: AgentToolEvent) => void,
 ): Promise<{
   action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  actions?: Array<Pick<ProposedAction, "payload" | "rationale" | "title" | "type">>;
   source: AssistantSource;
   text: string;
 }> {
@@ -431,6 +510,14 @@ async function streamAssistantGeneration(
     );
 
     const result = finalizeModelResult((outputText || fallback.text).trim(), fallback, sourceMetadata, context, prompt);
+    if (result.actions?.length) {
+      const allowedActions = context.agentSkill
+        ? result.actions.filter((item) => evaluateSkillProposalType(context.agentSkill!, item.type).allowed)
+        : result.actions;
+      if (allowedActions.length) {
+        return { actions: allowedActions, source: "model", text: result.text };
+      }
+    }
     const guarded = applySkillProposalTypeGuard(result, context);
     if (guarded.text !== result.text) {
       onDelta(guarded.text.slice(result.text.length));
@@ -570,6 +657,7 @@ function finalizeModelResult(
   prompt: string,
 ): {
   action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
+  actions?: Array<Pick<ProposedAction, "payload" | "rationale" | "title" | "type">>;
   text: string;
 } {
   const structured = parseAssistantAnswer(outputText);
@@ -577,6 +665,16 @@ function finalizeModelResult(
   if (structured && isBlockingClarificationAnswer(structured)) {
     if (context.clarificationAnswer && !isInsufficientClarificationAnswer(context.clarificationAnswer.answer)) {
       return { action: fallback.action, text: fallback.text };
+    }
+    // Never open another question round while a draft for this section is
+    // already pending human review — point the owner at the review instead.
+    if (context.pendingSectionDraft) {
+      return {
+        text:
+          `${structured.assistantMessage.trim() || "This section already has a draft waiting for review."}\n\n` +
+          `A draft proposal ("${context.pendingSectionDraft.title}") is already pending for this section — ` +
+          "apply or reject it in Actions, then tell me what should change and I will draft from there.",
+      };
     }
     const clarifyingQuestions = normalizeClarificationQuestionsForContext(structured.clarifyingQuestions, context);
     if (!clarifyingQuestions.length && (context.interviewProgress?.effectiveReady ?? context.interviewProgress?.ready)) {
@@ -601,6 +699,21 @@ function finalizeModelResult(
       return { action: fallback.action, text: fallback.text };
     }
     return { text: structured.assistantMessage.trim() || fallback.text };
+  }
+
+  // Multi-section population: expand sectionDrafts into one governed proposal
+  // per section. Source metadata is shared; each proposal still needs Apply.
+  if (structured?.sectionDrafts.some((draft) => draft.paragraphs.some((paragraph) => paragraph.trim()))) {
+    const actions = buildSectionDraftActions(structured, context).map((item) => ({
+      ...item,
+      payload: { ...sourceMetadata, ...item.payload } as ProposedActionPayload,
+    }));
+    if (actions.length) {
+      return {
+        actions,
+        text: structured.assistantMessage.trim() || fallback.text,
+      };
+    }
   }
 
   const parsedOutput = structured
@@ -706,6 +819,84 @@ function finalizeModelResult(
   };
 }
 
+// Expands a structured answer's sectionDrafts into one governed proposal per
+// section of the current document. Unknown section ids and empty drafts are
+// dropped; every proposal is normalized, readiness-checked, policy-evaluated,
+// and still requires human Apply.
+export function buildSectionDraftActions(
+  structured: Pick<AssistantAnswer, "assistantMessage" | "citations" | "confidence" | "sectionDrafts">,
+  context: ChatContext,
+): Array<Pick<ProposedAction, "payload" | "rationale" | "title" | "type">> {
+  const stageDocuments = (context.summary?.stageDocuments ?? []) as Array<{
+    id: string;
+    sections: Array<{ id: string; status: SectionStatus; title: string }>;
+    title: string;
+  }>;
+  const currentDocument = stageDocuments.find((document) => document.id === context.currentDocumentId);
+  if (!currentDocument) {
+    return [];
+  }
+
+  const seenSections = new Set<string>();
+  const actions: Array<Pick<ProposedAction, "payload" | "rationale" | "title" | "type">> = [];
+  for (const draft of structured.sectionDrafts.slice(0, 16)) {
+    const section = currentDocument.sections.find((item) => item.id === draft.sectionId);
+    if (!section || seenSections.has(section.id)) {
+      continue;
+    }
+    const sectionContext: ChatContext = {
+      ...context,
+      selectedSectionId: section.id,
+      summary: { ...(context.summary ?? {}), sectionStatus: section.status, sectionTitle: section.title },
+    };
+    const proposedText = normalizeProposedSectionText(
+      draft.paragraphs.map((paragraph) => paragraph.trim()).filter(Boolean).join("\n\n"),
+      sectionContext,
+    );
+    const documentDraft = proposedText ? splitProposedSectionText(proposedText) : [];
+    if (!documentDraft.length) {
+      continue;
+    }
+    seenSections.add(section.id);
+    const readiness = validateDocumentReadyText(documentDraft, {
+      documentId: context.currentDocumentId,
+      sectionId: section.id,
+      sectionTitle: section.title,
+    });
+    const confidence = clampConfidence(structured.confidence);
+    actions.push({
+      payload: {
+        assistantMessage: structured.assistantMessage,
+        body: documentDraft,
+        citations: uniqueStrings(structured.citations),
+        confidence,
+        documentDraft,
+        documentId: context.currentDocumentId,
+        documentReady: readiness.documentReady,
+        documentReadyBlockers: readiness.documentReadyBlockers,
+        policy: evaluateAgentActionPolicy({
+          actionType: "replace_section_body",
+          autonomyLevel: getAutonomyLevel(),
+          confidence,
+          sectionStatus: section.status,
+          sectionTitle: section.title,
+        }),
+        previewMode: "replace",
+        sectionId: section.id,
+        sectionTitle: section.title,
+        status: "AI-generated",
+        targetDocumentId: context.currentDocumentId,
+        targetSectionId: section.id,
+      },
+      rationale:
+        "Review the generated section text below. It is not written into the document until you click Apply.",
+      title: `Populate ${section.title} from source material`,
+      type: "replace_section_body",
+    });
+  }
+  return actions;
+}
+
 function buildClarificationResult({
   blocking,
   bmadSource,
@@ -794,7 +985,10 @@ function normalizeClarificationQuestionsForContext(questions: string[], context:
 }
 
 function isCoveredByReusableInterviewContext(question: string, context: ChatContext) {
-  if (!context.interviewProgress?.reusedAnswers?.length) {
+  const sourceEffectivelyAnswered = context.interviewProgress?.fields?.some(
+    (field) => field.fieldId.endsWith(".source") && (field.effectiveAnswered ?? field.answered),
+  );
+  if (!context.interviewProgress?.reusedAnswers?.length && !sourceEffectivelyAnswered) {
     return false;
   }
   const normalized = question.toLowerCase();
@@ -820,6 +1014,16 @@ function buildDeterministicClarificationRequest(
   sourceMetadata: ReturnType<typeof buildSourceMetadata>,
 ) {
   if (context.clarificationAnswer) {
+    return undefined;
+  }
+  // All required interview inputs are effectively captured (answered or
+  // reused): draft instead of asking again.
+  if (context.interviewProgress?.effectiveReady ?? context.interviewProgress?.ready) {
+    return undefined;
+  }
+  // A draft for this section is already awaiting human review — the right
+  // next step is Apply/Reject, not another round of the same questions.
+  if (context.pendingSectionDraft) {
     return undefined;
   }
 
@@ -1050,6 +1254,136 @@ function isLikelySourceUploadForContext(
 function isSubstantiveExtractedText(text: string) {
   const words = text.match(/[A-Za-z0-9][A-Za-z0-9'-]*/g) ?? [];
   return text.length >= 80 && words.length >= 16;
+}
+
+function isMultiSectionIntent(prompt: string) {
+  return (
+    /\b(?:populate|fill(?:\s+in)?|complete|draft|prepare|update)\b[^.?!]*\b(?:all|every|each|entire|whole|multiple)\b[^.?!]*\bsections?\b/i.test(prompt) ||
+    /\bpopulate\b[^.?!]*\b(?:document|brs|frs|hla|qa)\b/i.test(prompt) ||
+    /\ball sections\b/i.test(prompt)
+  );
+}
+
+// Captures interview evidence for every section of the current document from
+// attached/recent source documents. Captures answers only — content proposals
+// still go through the normal governed drafting flow per section.
+function captureInterviewAnswersAcrossSections(
+  db: WorkbenchDb,
+  prompt: string,
+  context: ChatContext,
+  meta: { actorRole: string; messageId: string | number; projectId: string; sessionId: string },
+): { capturedSectionIds: string[]; message: string; readySectionIds: string[] } | undefined {
+  if (!context.currentDocumentId) {
+    return undefined;
+  }
+  const sources = getAttachedDocumentTextSources(db, context, {
+    allowRecentUploads: shouldUseRecentUploadEvidence(prompt),
+  });
+  if (!sources.length) {
+    return undefined;
+  }
+  const logicalDocumentId = logicalArtifactId(context.currentDocumentId);
+  const documentProgress = listStageInterviewProgress(db, meta.projectId).filter(
+    (progress) => logicalArtifactId(progress.documentId) === logicalDocumentId,
+  );
+  if (!documentProgress.length) {
+    return undefined;
+  }
+
+  const capturedSectionIds: string[] = [];
+  for (const progress of documentProgress) {
+    const missingFields = progress.fields.filter((field) => field.required && !field.answered);
+    if (!missingFields.length) {
+      continue;
+    }
+    for (const field of missingFields) {
+      upsertStageInterviewAnswer(db, {
+        actorRole: meta.actorRole,
+        answer: buildFieldAnswerFromAttachedSources(field.label, prompt, sources),
+        documentId: progress.documentId,
+        fieldId: field.fieldId,
+        messageId: String(meta.messageId),
+        projectId: meta.projectId,
+        sectionId: progress.sectionId,
+        sessionId: meta.sessionId,
+        stageKey: progress.stageKey,
+      });
+    }
+    capturedSectionIds.push(progress.sectionId);
+  }
+
+  // Nothing new to capture: let the turn flow to generation so the model can
+  // draft the (already-grounded) sections as governed proposals.
+  if (!capturedSectionIds.length) {
+    return undefined;
+  }
+
+  const refreshed = listStageInterviewProgress(db, meta.projectId).filter(
+    (progress) => logicalArtifactId(progress.documentId) === logicalDocumentId,
+  );
+  const sectionTitle = (sectionId: string) =>
+    String(
+      (context.summary?.stageDocuments as Array<{ id: string; sections: Array<{ id: string; title: string }> }> | undefined)
+        ?.find((document) => document.id === context.currentDocumentId)
+        ?.sections.find((section) => section.id === sectionId)?.title ?? sectionId,
+    );
+  const readySections = refreshed.filter((progress) => progress.effectiveReady ?? progress.ready);
+  const sourceNames = sources.map((source) => source.name).join(", ");
+  const readyList = readySections.map((progress) => sectionTitle(progress.sectionId)).slice(0, 12);
+  const message = [
+    `I read ${sourceNames} and captured source/context evidence for ${capturedSectionIds.length} section${
+      capturedSectionIds.length === 1 ? "" : "s"
+    } of this document.`,
+    readyList.length
+      ? `Sections ready to draft: ${readyList.join(", ")}.`
+      : "No section has enough captured evidence yet — answer the current question to continue.",
+    'Ask me to draft any of them (for example "draft the ' +
+      (readyList[0] ?? "selected") +
+      ' section"), or ask me to populate the ready sections and I will create one governed proposal per section for your review.',
+  ].join("\n\n");
+
+  return {
+    capturedSectionIds,
+    message,
+    readySectionIds: readySections.map((progress) => progress.sectionId),
+  };
+}
+
+// Rewrites a whole-document request into a grounded multi-section drafting
+// prompt: one sectionDrafts entry per interview-ready section, sourced only
+// from captured/reused answers. Returns undefined when fewer than two
+// sections are ready (the single-section flow handles those).
+function buildMultiSectionDraftPrompt(db: WorkbenchDb, context: ChatContext, projectId: string): string | undefined {
+  if (!context.currentDocumentId) {
+    return undefined;
+  }
+  const logicalDocumentId = logicalArtifactId(context.currentDocumentId);
+  const readyProgress = listStageInterviewProgress(db, projectId).filter(
+    (progress) =>
+      logicalArtifactId(progress.documentId) === logicalDocumentId && (progress.effectiveReady ?? progress.ready),
+  );
+  if (readyProgress.length < 2) {
+    return undefined;
+  }
+  const sections =
+    (context.summary?.stageDocuments as Array<{ id: string; sections: Array<{ id: string; title: string }> }> | undefined)
+      ?.find((document) => document.id === context.currentDocumentId)
+      ?.sections ?? [];
+  const titleOf = (sectionId: string) => sections.find((section) => section.id === sectionId)?.title ?? sectionId;
+  const lines = [
+    "Create governed draft proposals for every listed section of the current document, grounded only in the captured and reused stage interview answers below.",
+    "Return sectionDrafts with one entry per section using the exact sectionId values, and leave documentDraft empty. If a section's evidence is insufficient, skip it and say why in assistantMessage — do not invent facts.",
+  ];
+  for (const progress of readyProgress.slice(0, 12)) {
+    lines.push(`Section ${progress.sectionId} (${titleOf(progress.sectionId)}):`);
+    for (const field of progress.fields) {
+      const answer = (field.answer?.answer ?? field.reusedAnswer?.answer ?? "").replace(/\s+/g, " ").trim();
+      if (answer) {
+        lines.push(`- ${field.label}: ${answer.slice(0, 700)}`);
+      }
+    }
+  }
+  return lines.join("\n");
 }
 
 function buildInterviewCaptureAnswers(
@@ -1847,7 +2181,8 @@ export function buildSystemPrompt(context: ChatContext) {
     "Cross-document memory: Stage interview progress may include reusedAnswers and effective* fields drawn from sibling sections and from earlier documents in this project (BRS grounds FRS, HLA, and QA). Treat reused source/context answers as grounding evidence and never re-ask a source/context question the owner already answered anywhere in the project; still ask for genuinely section-specific outcomes when missing.",
     "Before returning a non-empty documentDraft, call validate_document_draft with the draft paragraphs and revise until documentReady is true. Do not return a draft with unresolved blockers.",
     "Set citations to the titles of the reference materials and sections you actually consulted. Set confidence between 0 and 1: how well the draft is grounded in tool results (0.9+ only when every claim traces to a consulted source; 0.5 or lower when you had to guess).",
-    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"clarifyingQuestions\":[\"question\"],\"requiresAnswerBeforeProposal\":false,\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
+    "Return JSON only with this shape: {\"assistantMessage\":\"chat-only response\",\"documentDraft\":[\"document-ready paragraph\"],\"sectionDrafts\":[{\"sectionId\":\"outline section id\",\"paragraphs\":[\"document-ready paragraph\"]}],\"visualDrafts\":[{\"kind\":\"plantuml|mermaid\",\"title\":\"...\",\"altText\":\"...\",\"placement\":\"after-section\",\"sourceText\":\"...\"}],\"bddDrafts\":[{\"feature\":\"...\",\"rule\":\"...\",\"scenarioTitle\":\"...\",\"requirementId\":\"FR-001\",\"given\":\"...\",\"when\":\"...\",\"then\":\"...\",\"tags\":[\"BDD\",\"QA\"]}],\"clarifyingQuestions\":[\"question\"],\"requiresAnswerBeforeProposal\":false,\"citations\":[\"consulted source title\"],\"confidence\":0.8}. Every field is required; use \"\" or [] when empty. Do not wrap the JSON in markdown.",
+    "Use sectionDrafts (and leave documentDraft empty) when the user asks to populate multiple sections or the whole document, or when a source document clearly grounds several sections at once. Each sectionDrafts entry must use a section id from the stage documents listed below and contain document-ready paragraphs for that section only. Each entry becomes its own governed proposal behind human Apply. For a single-section draft, keep using documentDraft.",
     "assistantMessage may be conversational and may suggest next steps. documentDraft must be publication-ready section text only.",
     "If the user asks a question or requests a review, assessment, or status check rather than document content, put the complete answer in assistantMessage and return documentDraft, visualDrafts, and bddDrafts all empty — no proposal card will be created for advice-only answers. Never put guidance, checklists of missing information, or instructions to the document owner into documentDraft.",
     "documentDraft must not include offers, questions, 'If you want', 'I can', headings, duplicate section titles, alternatives, or AI/meta commentary.",
@@ -1873,6 +2208,8 @@ export function buildSystemPrompt(context: ChatContext) {
     `Stage interview progress: ${JSON.stringify(context.interviewProgress ?? context.summary?.interviewProgress ?? {})}`,
     `Attached source document evidence: ${JSON.stringify(context.summary?.attachedDocumentEvidence ?? [])}`,
     `Pending proposal: ${JSON.stringify(context.pendingProposal ?? {})}`,
+    `Pending section draft awaiting human review: ${JSON.stringify(context.pendingSectionDraft ?? null)}`,
+    "If a pending section draft exists for the selected section, do not ask clarifying questions again — tell the owner to apply or reject that draft (or say what you would change in it). Never restart the question round for work that is only waiting on review.",
     `Answered clarification: ${JSON.stringify(context.clarificationAnswer ?? {})}`,
     `Stage documents in scope: ${JSON.stringify(context.summary?.stageDocuments ?? [])}`,
   ];
