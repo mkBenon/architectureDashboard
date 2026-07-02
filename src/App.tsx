@@ -1940,6 +1940,10 @@ function App() {
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const assistantTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  // Stick-to-bottom: keep the newest chat content visible while messages
+  // arrive, unless the user has deliberately scrolled up to read history.
+  const chatAutoScrollPinnedRef = useRef(true);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 1,
@@ -2557,6 +2561,16 @@ function App() {
       source.close();
     };
   }, [backendProjectId, backendReady]);
+
+  // Auto-scroll the conversation so the newest message (and streaming text)
+  // stays visible; runs on every message update while the view is pinned.
+  useEffect(() => {
+    const element = chatScrollRef.current;
+    if (!element || !chatAutoScrollPinnedRef.current) {
+      return;
+    }
+    element.scrollTop = element.scrollHeight;
+  }, [messages, isStreaming, workspaceMode]);
 
   useEffect(() => {
     if (!backendReady || activeStage !== "business") {
@@ -3242,6 +3256,7 @@ function App() {
     setWorkspaceMode("assistant");
     setFocusMode(false);
     setLeftPanelCollapsed(false);
+    chatAutoScrollPinnedRef.current = true;
     setMessages((current) => [
       ...current,
       {
@@ -5096,7 +5111,17 @@ function App() {
             <span className="role-badge">{activeStageConfig.owner}</span>
           </div>
 
-          <div className="assistant-scroll-body">
+          <div
+            className="assistant-scroll-body"
+            ref={chatScrollRef}
+            onScroll={() => {
+              const element = chatScrollRef.current;
+              if (element) {
+                chatAutoScrollPinnedRef.current =
+                  element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+              }
+            }}
+          >
             {activeClarification ? (
               <ClarificationTaskCard
                 action={activeClarification}
