@@ -20,7 +20,7 @@
       // To build from the Dockerfile with real Docker instead, set:  "image": "./Dockerfile"
       // NOTE: use a unique tag per backend release — reusing a tag makes
       // wrangler report "No changes" and the container keeps the old image.
-      "image": "registry.cloudflare.com/567930c463ebe5327c544960f3cdad83/architecture-workbench-api:v20260724-1406",
+      "image": "registry.cloudflare.com/567930c463ebe5327c544960f3cdad83/architecture-workbench-api:v20261007-faaa66e",
       // Demo/POC: single instance only — SQLite is single-writer and state
       // is ephemeral (lost on restart/redeploy/sleep).
       "max_instances": 1,
