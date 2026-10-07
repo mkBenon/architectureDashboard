@@ -9,6 +9,13 @@
     "dev:web": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0",
+    "cf:typecheck": "tsc -p worker/tsconfig.json --noEmit",
+    "cf:dev": "npm run build && wrangler dev",
+    "cf:deploy": "npm run build && wrangler deploy",
+    "qa:playwright:install": "playwright install chromium",
+    "qa:playwright:run": "playwright test --config playwright.config.ts",
+    "skills:migrate:kente-v1": "tsx scripts/migrate-kente-okf-v1.ts",
+    "test:playwright": "playwright test --config playwright.config.ts",
     "test": "node --import tsx --test tests/*.mjs tests/*.test.ts"
   },
   "dependencies": {
@@ -21,13 +28,16 @@
     "fastify": "^5.8.5",
     "lucide-react": "^0.468.0",
     "mermaid": "^11.15.0",
-    "openai": "^6.39.0",
+    "openai": "^6.46.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "yaml": "^2.9.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@cloudflare/containers": "^0.3.7",
+    "@cloudflare/workers-types": "^5.20260724.1",
+    "@playwright/test": "^1.61.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.9.1",
     "@types/react": "^18.3.12",
@@ -35,6 +45,7 @@
     "@vitejs/plugin-react": "^6.0.2",
     "tsx": "^4.22.3",
     "typescript": "^6.0.3",
-    "vite": "^8.0.14"
+    "vite": "^8.0.14",
+    "wrangler": "^4.114.0"
   }
 }

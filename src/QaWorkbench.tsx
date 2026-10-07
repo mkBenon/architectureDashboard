@@ -243,17 +243,21 @@ function readStoredQaTab() {
 }
 
 function QaWorkbench({
+  canManage = true,
   onMessage,
   onRemoteRefs,
   organizationUrl,
   projectId,
   projectReference,
+  roleLabel = "QA participant",
 }: {
+  canManage?: boolean;
   onMessage?: (message: string) => void;
   onRemoteRefs?: (refs?: AdoRemoteRefs) => void;
   organizationUrl: string;
   projectId: string;
   projectReference: string;
+  roleLabel?: string;
 }) {
   const [qa, setQa] = useState<QaWorkbenchData | undefined>();
   const [busyAction, setBusyAction] = useState("");
@@ -790,19 +794,19 @@ function QaWorkbench({
             </div>
           </details>
           <div className="qa-run-actions">
-            <button type="button" onClick={() => recordRun(selectedCase, "passed")} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={() => recordRun(selectedCase, "passed")} disabled={Boolean(busyAction) || !canManage}>
               <Play size={14} aria-hidden="true" />
               Mark pass
             </button>
-            <button type="button" onClick={() => recordRun(selectedCase, "failed")} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={() => recordRun(selectedCase, "failed")} disabled={Boolean(busyAction) || !canManage}>
               <AlertTriangle size={14} aria-hidden="true" />
               Mark fail
             </button>
-            <button type="button" onClick={() => attachEvidence(selectedCase)} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={() => attachEvidence(selectedCase)} disabled={Boolean(busyAction) || !canManage}>
               <BadgeCheck size={14} aria-hidden="true" />
               Attach UAT note
             </button>
-            <button type="button" onClick={() => logDefect(selectedCase)} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={() => logDefect(selectedCase)} disabled={Boolean(busyAction) || !canManage}>
               <Bug size={14} aria-hidden="true" />
               Log defect
             </button>
@@ -815,7 +819,18 @@ function QaWorkbench({
           )}
         </>
       ) : (
-        <p>No QA test case is selected.</p>
+        <div className="qa-empty-state">
+          <strong>No QA test case is selected.</strong>
+          <p>Generate coverage from approved FRS requirements, then select a case to record runs, attach evidence, and manage defects.</p>
+          {canManage ? (
+            <button type="button" onClick={generateFromRequirements} disabled={Boolean(busyAction) || !canManage}>
+              <RefreshCcw size={14} aria-hidden="true" />
+              Generate coverage from FRS
+            </button>
+          ) : (
+            <span>{roleLabel} can review QA evidence but cannot create test cases.</span>
+          )}
+        </div>
       )}
     </section>
   );
@@ -848,7 +863,7 @@ function QaWorkbench({
             </span>
           </div>
           <div className="qa-evidence-preview-actions">
-            <button type="button" onClick={uploadEvidencePreview} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={uploadEvidencePreview} disabled={Boolean(busyAction) || !canManage}>
               <Upload size={14} aria-hidden="true" />
               Upload
             </button>
@@ -871,7 +886,7 @@ function QaWorkbench({
                 className="qa-attach-button"
                 type="button"
                 onClick={() => openEvidencePicker(run.id)}
-                disabled={Boolean(busyAction)}
+                disabled={Boolean(busyAction) || !canManage}
               >
                 <Paperclip size={14} aria-hidden="true" />
                 Attach evidence
@@ -950,11 +965,11 @@ function QaWorkbench({
           </h3>
         </div>
         <div>
-          <button type="button" onClick={generateFromRequirements} disabled={Boolean(busyAction)}>
+          <button type="button" onClick={generateFromRequirements} disabled={Boolean(busyAction) || !canManage}>
             <RefreshCcw size={15} aria-hidden="true" />
             Generate from FRS
           </button>
-          <button type="button" onClick={createMissingCoverageCase} disabled={Boolean(busyAction)}>
+          <button type="button" onClick={createMissingCoverageCase} disabled={Boolean(busyAction) || !canManage}>
             <FileCheck2 size={15} aria-hidden="true" />
             Add test case
           </button>
@@ -965,6 +980,13 @@ function QaWorkbench({
         <div className="qa-message">
           <AlertTriangle size={15} aria-hidden="true" />
           {busyAction ? `Working on ${busyAction}...` : message}
+        </div>
+      )}
+
+      {!canManage && (
+        <div className="qa-message role-read-only">
+          <AlertTriangle size={15} aria-hidden="true" />
+          {roleLabel} has read-only QA access in this stage.
         </div>
       )}
 
@@ -1036,11 +1058,11 @@ function QaWorkbench({
             workbench is ready.
           </p>
           <div className="qa-run-actions">
-            <button type="button" onClick={generateBddFromRequirements} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={generateBddFromRequirements} disabled={Boolean(busyAction) || !canManage}>
               <GitBranch size={15} aria-hidden="true" />
               Create BDD scenarios
             </button>
-            <button type="button" onClick={pushTestPlansToAdo} disabled={Boolean(busyAction)}>
+            <button type="button" onClick={pushTestPlansToAdo} disabled={Boolean(busyAction) || !canManage}>
               <GitBranch size={15} aria-hidden="true" />
               Push ADO Tests
             </button>

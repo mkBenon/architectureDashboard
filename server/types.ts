@@ -346,7 +346,7 @@ export type StageAgentSkill = {
 
 export type StageAgentArtifactInstruction = {
   artifact: string;
-  bmadWorkflowIds?: string[];
+  workflowIds?: string[];
   expectedShape: string[];
   proposalType: ProposedAction["type"];
   targetSections: string[];

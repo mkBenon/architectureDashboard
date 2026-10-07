@@ -2,6 +2,7 @@ import {
   type CSSProperties,
   type ChangeEvent,
   type ClipboardEvent,
+  type RefObject,
   useEffect,
   useMemo,
   useRef,
@@ -29,7 +30,10 @@ import {
   GitBranch,
   Image as ImageIcon,
   Inbox,
+  LayoutDashboard,
   Layers3,
+  Maximize2,
+  Minimize2,
   ShieldAlert,
   Library,
   Link2,
@@ -39,10 +43,12 @@ import {
   Network,
   Paperclip,
   PenLine,
+  Plus,
   PlugZap,
   Radar,
   RefreshCcw,
   Route,
+  Search,
   Send,
   Settings2,
   ShieldCheck,
@@ -52,6 +58,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import ApiContractWorkbench from "./ApiContractWorkbench";
+import AgentSkillDialog, { type AgentSkill, type AgentSkillDraft } from "./AgentSkillDialog";
 import {
   buildBmadPrompt,
   extractBmadSourceFromPrompt,
@@ -60,9 +67,15 @@ import {
   type BmadSourceMetadata,
 } from "./bmadCatalog";
 import QaWorkbench from "./QaWorkbench";
+import {
+  defaultStageForRole,
+  hasStageCapability,
+  roleTaskLabel,
+  WORKBENCH_ROLES,
+} from "../shared/role-capabilities";
 
 type StageKey = "standards" | "business" | "hla" | "quality";
-type WorkspaceMode = "assistant" | "document" | "ado" | "actions" | "references" | "monitors" | "settings";
+type WorkspaceMode = "assistant" | "document" | "ado" | "actions" | "home" | "references" | "monitors" | "settings" | "skills";
 type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
 type QualityState = "pass" | "warn" | "open";
 type ThemeMode = "light" | "dark";
@@ -72,6 +85,58 @@ type SectionVisualRenderStatus = "not-required" | "render-required" | "rendering
 type SectionVisualAdoSyncStatus = "not posted" | "posted" | "post failed";
 
 type AssistantSource = "model" | "fallback";
+
+type AgentSkillValidation = {
+  findings: Array<{ file: string; level: "error" | "warning"; message: string }>;
+  valid: boolean;
+};
+
+function parseCommaSeparated(value: string) {
+  return [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))];
+}
+
+function groupAgentSkills(skills: AgentSkill[]) {
+  const groups = new Map<string, AgentSkill[]>();
+  for (const skill of skills) {
+    const list = groups.get(skill.domain) ?? [];
+    list.push(skill);
+    groups.set(skill.domain, list);
+  }
+  const preferredOrder = ["standards", "business", "backlog", "hla", "testing", "qa", "quality", "shared"];
+  return [...groups.entries()].sort(([left], [right]) => {
+    const leftIndex = preferredOrder.indexOf(left);
+    const rightIndex = preferredOrder.indexOf(right);
+    if (leftIndex >= 0 || rightIndex >= 0) {
+      return (leftIndex < 0 ? preferredOrder.length : leftIndex) - (rightIndex < 0 ? preferredOrder.length : rightIndex);
+    }
+    return left.localeCompare(right);
+  });
+}
+
+function formatSkillDomain(domain: string) {
+  const labels: Record<string, string> = {
+    backlog: "Backlog and Delivery Planning",
+    business: "Business Analysis",
+    hla: "Architecture",
+    qa: "Independent Quality Assurance",
+    quality: "Quality Methods and Governance",
+    shared: "Shared Governance",
+    standards: "Standards",
+    testing: "Cross-cutting Testing",
+  };
+  return labels[domain] ?? domain.replace(/-/g, " ").replace(/\b\w/g, (value) => value.toUpperCase());
+}
+
+type AgentRun = {
+  agentRole?: string;
+  createdAt: string;
+  id: string;
+  model?: string;
+  runtime?: string;
+  skillId?: string;
+  status: string;
+  trace?: { delegated?: boolean; okfSkillDigests?: Record<string, string>; okfSkillIds?: string[]; subagentPaths?: string[]; toolCalls?: number };
+};
 
 type ProcessKind =
   | "chat_streaming"
@@ -193,6 +258,25 @@ type ProjectReadiness = {
   generatedAt: string;
   projectId: string;
   stages: Record<StageKey, StageReadiness>;
+};
+
+type WorkQueueTask = {
+  detail: string;
+  documentId?: string;
+  id: string;
+  kind: "clarification" | "proposal" | "readiness" | "monitor" | "review";
+  sectionId?: string;
+  severity: "critical" | "warning" | "info";
+  stageKey: StageKey;
+  title: string;
+};
+
+type ProjectWorkQueue = {
+  generatedAt: string;
+  projectId: string;
+  role: string;
+  summary: { blocked: number; pending: number; review: number };
+  tasks: WorkQueueTask[];
 };
 
 type WorkbenchLiveEvent = {
@@ -527,6 +611,7 @@ type TraceabilityMap = {
 
 type RailTab = "Gate" | "Traceability" | "References" | "ADO" | "Actions" | "Activity";
 type CommandAction = {
+  capability?: "author" | "approve" | "publish" | "review";
   description: string;
   id: string;
   label: string;
@@ -1510,6 +1595,15 @@ const documentsByStage: Record<StageKey, DocumentConfig[]> = {
           ],
         },
         {
+          id: "technology-view",
+          title: "Technology and Deployment Architecture",
+          status: "Draft",
+          badges: ["Azure", "AKS", "Networking", "Observability"],
+          body: [
+            "Technology and Deployment Architecture captures environments, Azure platform services, AKS or runtime topology, networking, resilience, observability, and release controls.",
+          ],
+        },
+        {
           id: "security-technology",
           title: "Security and Technology Notes",
           status: "Draft",
@@ -1620,6 +1714,13 @@ const architectureStates = [
     asIs: "Point-to-point integrations and varied gateway standards.",
     transition: "MADAPI, Apigee, and APIM contracts aligned for selected journeys.",
     target: "TMF-aligned APIs, events, and error contracts governed by standards.",
+  },
+  {
+    view: "Technology",
+    icon: Database,
+    asIs: "Environment-specific hosting, networking, and observability are documented as implementation notes.",
+    transition: "Shared Azure landing-zone, AKS, identity, network, and telemetry patterns are applied to priority services.",
+    target: "A governed deployment platform defines environments, resilience, data services, security controls, and operational telemetry.",
   },
 ];
 
@@ -1851,7 +1952,7 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState(
     () => initialUrlState.project ?? readStoredString(uiPreferenceKeys.activeProjectId, "default"),
   );
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("assistant");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("document");
   const [backendProjectId, setBackendProjectId] = useState(activeProjectId);
   const [backendReady, setBackendReady] = useState(false);
   const [chatSessionId, setChatSessionId] = useState("");
@@ -1872,6 +1973,7 @@ function App() {
   const [inboxOpen, setInboxOpen] = useState(false);
   const [monitorFindings, setMonitorFindings] = useState<MonitorFinding[]>([]);
   const [projectReadiness, setProjectReadiness] = useState<ProjectReadiness | undefined>(undefined);
+  const [projectWorkQueue, setProjectWorkQueue] = useState<ProjectWorkQueue | undefined>(undefined);
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [monitorScanning, setMonitorScanning] = useState(false);
   const [brsCompleteness, setBrsCompleteness] = useState<BrsCompleteness | undefined>();
@@ -1938,8 +2040,18 @@ function App() {
     links: [],
     nodes: [],
   });
+  const [agentSkills, setAgentSkills] = useState<AgentSkill[]>([]);
+  const [contextualAgentSkills, setContextualAgentSkills] = useState<AgentSkill[]>([]);
+  const [agentSkillValidation, setAgentSkillValidation] = useState<AgentSkillValidation>();
+  const [agentSkillMessage, setAgentSkillMessage] = useState("");
+  const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
+  const [agentSkillDialogOpen, setAgentSkillDialogOpen] = useState(false);
+  const [creatingAgentSkill, setCreatingAgentSkill] = useState(false);
+  const [selectedAgentSkillId, setSelectedAgentSkillId] = useState<string>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const projectCreateInputRef = useRef<HTMLInputElement>(null);
   const assistantTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingRoleChangeRef = useRef<string>();
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   // Stick-to-bottom: keep the newest chat content visible while messages
   // arrive, unless the user has deliberately scrolled up to read history.
@@ -1957,6 +2069,17 @@ function App() {
     [activeStage],
   );
   const activeBmadContributions = useMemo(() => listBmadContributions(activeStage), [activeStage]);
+  const activeMethodLabels = useMemo(
+    () =>
+      [...new Set(contextualAgentSkills.map((skill) => skill.method))]
+        .filter((method): method is "bmad" | "openspec" => method === "bmad" || method === "openspec")
+        .map((method) => (method === "bmad" ? "BMAD" : "OpenSpec")),
+    [contextualAgentSkills],
+  );
+  const selectedAgentSkill = useMemo(
+    () => agentSkills.find((skill) => skill.id === selectedAgentSkillId),
+    [agentSkills, selectedAgentSkillId],
+  );
   const stageDocuments = documentsByStageState[activeStage];
   const activeStageDocumentIds = useMemo(
     () => new Set(stageDocuments.map((document) => document.id)),
@@ -1978,6 +2101,10 @@ function App() {
     selectedSection.sync ??
     ({ syncStatus: "not posted" } satisfies SectionSyncMetadata);
   const selectedSectionAdoUrl = selectedSectionSync.adoPageWebUrl ?? selectedSectionSync.remoteUrl;
+  const canAuthorCurrentStage = hasStageCapability(currentRole, activeStage, "author");
+  const canReviewCurrentStage = hasStageCapability(currentRole, activeStage, "review");
+  const canApproveCurrentStage = hasStageCapability(currentRole, activeStage, "approve");
+  const canPublishCurrentStage = hasStageCapability(currentRole, activeStage, "publish");
   const reviewedCount = currentDocument.sections.filter((section) =>
     ["Reviewed", "Approved"].includes(sectionStatuses[currentDocument.id]?.[section.id] ?? section.status),
   ).length;
@@ -2000,6 +2127,13 @@ function App() {
     (action) => getActionDocumentId(action) === currentDocument.id && getActionSectionId(action) === selectedSection.id,
   );
   const actionHistory = governedActions.length ? governedActions : pendingActions;
+  const stageActionHistory = actionHistory.filter((action) => {
+    const documentId = getActionDocumentId(action);
+    return Boolean(documentId && activeStageDocumentIds.has(documentId));
+  });
+  const documentActionHistory = stageActionHistory.filter(
+    (action) => getActionDocumentId(action) === currentDocument.id,
+  );
   const logicalDocumentId = logicalArtifactId(currentDocument.id);
   const uncoveredBrIds =
     activeStage === "business" && (logicalDocumentId === "brs" || logicalDocumentId === "frs")
@@ -2015,8 +2149,8 @@ function App() {
     uncoveredBrIds.some((brId) =>
       new RegExp(`\\bBR[- ]?0*${Number(brId.replace(/\D/g, "") || "0")}\\b`, "i").test(paragraph),
     );
-  const actionPlans = actionHistory.filter((action) => Boolean(action.payload.derivedWorkItemPlan));
-  const recentGovernedActions = actionHistory.slice(0, 12);
+  const actionPlans = stageActionHistory.filter((action) => Boolean(action.payload.derivedWorkItemPlan));
+  const recentGovernedActions = documentActionHistory.slice(0, 12);
   const contextualReferences = useMemo(
     () =>
       filterReferenceMaterials(referenceMaterials, {
@@ -2242,6 +2376,98 @@ function App() {
     }
   };
 
+  const loadAgentSkills = async () => {
+    try {
+      const [skillsResponse, validationResponse] = await Promise.all([
+        fetch("/api/agent-skills"),
+        fetch("/api/agent-skills/validate"),
+      ]);
+      const [skillsResult, validationResult] = await Promise.all([
+        readJsonResponse(skillsResponse),
+        readJsonResponse(validationResponse),
+      ]);
+      if (skillsResponse.ok) {
+        setAgentSkills((skillsResult.skills ?? []) as AgentSkill[]);
+      }
+      if (validationResponse.ok) {
+        setAgentSkillValidation(validationResult as AgentSkillValidation);
+      }
+    } catch {
+      setAgentSkillMessage("Could not load the global OKF skill bundle.");
+    }
+  };
+
+  const loadAgentRuns = async (projectId: string) => {
+    try {
+      const response = await fetch(`/api/projects/${projectId}/agent-runs`);
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setAgentRuns((result.agentRuns ?? []) as AgentRun[]);
+      }
+    } catch {
+      // Run history is supplementary; the current proposal remains usable.
+    }
+  };
+
+  const loadContextualAgentSkills = async () => {
+    try {
+      const params = new URLSearchParams({
+        documentId: logicalArtifactId(currentDocument.id),
+        sectionId: logicalArtifactId(selectedSection.id),
+        stage: activeStage,
+      });
+      const response = await fetch(`/api/agent-skills/selection?${params.toString()}`);
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setContextualAgentSkills((result.skills ?? []) as AgentSkill[]);
+      }
+    } catch {
+      setContextualAgentSkills([]);
+    }
+  };
+
+  const saveAgentSkillDraft = async (draft: AgentSkillDraft, status: AgentSkill["status"]) => {
+    setAgentSkillMessage("");
+    try {
+      const response = await fetch("/api/agent-skills/revisions", {
+        body: JSON.stringify({
+          ...draft,
+          allowedAgents: parseCommaSeparated(draft.allowedAgents),
+          allowedTools: parseCommaSeparated(draft.allowedTools),
+          artifactKinds: parseCommaSeparated(draft.artifactKinds),
+          dependsOn: parseCommaSeparated(draft.dependsOn),
+          eligibleStages: parseCommaSeparated(draft.eligibleStages),
+          failureRoutes: parseCommaSeparated(draft.failureRoutes),
+          promptSignals: parseCommaSeparated(draft.promptSignals),
+          requiredEvidence: parseCommaSeparated(draft.requiredEvidence),
+          sourceUrls: parseCommaSeparated(draft.sourceUrls),
+          status,
+          subagentRoles: parseCommaSeparated(draft.subagentRoles),
+          successCriteria: parseCommaSeparated(draft.successCriteria),
+          taskTypes: parseCommaSeparated(draft.taskTypes),
+          targetDocuments: parseCommaSeparated(draft.targetDocuments),
+          targetSections: parseCommaSeparated(draft.targetSections),
+          workflowIds: parseCommaSeparated(draft.workflowIds),
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not save the skill revision.");
+      }
+      setAgentSkillMessage(`${status === "active" ? "Activated" : "Saved"} ${draft.title || draft.id}.`);
+      setAgentSkillValidation(result.validation as AgentSkillValidation);
+      setSelectedAgentSkillId(result.skill?.id ?? draft.id);
+      setCreatingAgentSkill(false);
+      await loadAgentSkills();
+      return true;
+    } catch (error) {
+      setAgentSkillMessage(error instanceof Error ? error.message : "Could not save the skill revision.");
+      return false;
+    }
+  };
+
   const loadInbox = async () => {
     try {
       const response = await fetch("/api/inbox");
@@ -2275,6 +2501,19 @@ function App() {
       }
     } catch {
       // Readiness is advisory; the client-side derivation remains the fallback.
+    }
+  };
+
+  const loadProjectWorkQueue = async (projectId: string) => {
+    try {
+      const params = new URLSearchParams({ role: currentRole });
+      const response = await fetch(`/api/projects/${projectId}/work-queue?${params.toString()}`);
+      const result = await readJsonResponse(response);
+      if (response.ok) {
+        setProjectWorkQueue(result.queue as ProjectWorkQueue);
+      }
+    } catch {
+      // The work queue is a convenience layer; existing stage readiness remains available.
     }
   };
 
@@ -2322,6 +2561,25 @@ function App() {
     if (prefillPrompt && finding.suggestedPrompt) {
       setDraftMessage(finding.suggestedPrompt);
     }
+    setWorkspaceMode("document");
+  };
+
+  const openWorkQueueTask = (task: WorkQueueTask) => {
+    setActiveStage(task.stageKey);
+    if (task.documentId) {
+      setActiveDocumentId(task.documentId);
+    }
+    if (task.sectionId) {
+      setSelectedSectionId(task.sectionId);
+    }
+    setWorkspaceMode("document");
+    if (task.kind === "proposal" || task.kind === "clarification") {
+      setActiveRailTab("Actions");
+      setRightRailCollapsed(false);
+    } else if (task.kind === "monitor" || task.kind === "readiness") {
+      setActiveRailTab("Gate");
+      setRightRailCollapsed(false);
+    }
   };
 
   const resetProjectScopedState = () => {
@@ -2336,6 +2594,7 @@ function App() {
     setInterviewProgress([]);
     setPendingActions([]);
     setProjectReadiness(undefined);
+    setProjectWorkQueue(undefined);
     setUploadedDocuments([]);
     setAdoRemoteRefs({ wikiPages: [], workItems: [] });
     setAdoPreview(undefined);
@@ -2346,6 +2605,8 @@ function App() {
     setSectionVersions([]);
     setStandardsDocuments([]);
     setTraceabilityMap({ blockers: [], links: [], nodes: [] });
+    setAgentRuns([]);
+    setContextualAgentSkills([]);
   };
 
   useEffect(() => {
@@ -2480,8 +2741,11 @@ function App() {
     }
 
     void loadInbox();
+    void loadAgentSkills();
+    void loadAgentRuns(backendProjectId);
     void loadMonitorFindings(backendProjectId);
     void loadProjectReadiness(backendProjectId);
+    void loadProjectWorkQueue(backendProjectId);
     let inboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleInboxRefresh = () => {
       clearTimeout(inboxRefreshTimer);
@@ -2495,7 +2759,10 @@ function App() {
     let readinessRefreshTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleReadinessRefresh = () => {
       clearTimeout(readinessRefreshTimer);
-      readinessRefreshTimer = setTimeout(() => void loadProjectReadiness(backendProjectId), 400);
+      readinessRefreshTimer = setTimeout(() => {
+        void loadProjectReadiness(backendProjectId);
+        void loadProjectWorkQueue(backendProjectId);
+      }, 400);
     };
 
     const source = new EventSource("/api/events");
@@ -2560,7 +2827,14 @@ function App() {
       source.removeEventListener("workbench", handleWorkbenchEvent);
       source.close();
     };
-  }, [backendProjectId, backendReady]);
+  }, [backendProjectId, backendReady, currentRole]);
+
+  useEffect(() => {
+    if (!backendReady) {
+      return;
+    }
+    void loadContextualAgentSkills();
+  }, [activeStage, backendReady, currentDocument.id, selectedSection.id]);
 
   // Auto-scroll the conversation so the newest message (and streaming text)
   // stays visible; runs on every message update while the view is pinned.
@@ -2795,7 +3069,7 @@ function App() {
         );
       });
     }
-    if (snapshot.project?.current_role) {
+    if (snapshot.project?.current_role && !pendingRoleChangeRef.current) {
       setCurrentRole(String(snapshot.project.current_role));
     }
     setAdoOrganizationUrl(String(snapshot.project?.ado_org_url ?? ""));
@@ -3019,7 +3293,13 @@ function App() {
   };
 
   const updateCurrentRole = (role: string) => {
+    pendingRoleChangeRef.current = role;
     setCurrentRole(role);
+    const defaultStage = defaultStageForRole(role) as StageKey;
+    if (defaultStage !== activeStage) {
+      setActiveStage(defaultStage);
+      setWorkspaceMode("home");
+    }
     void fetch(`/api/projects/${backendProjectId}`, {
       body: JSON.stringify({ currentRole: role }),
       headers: { "Content-Type": "application/json" },
@@ -3033,8 +3313,10 @@ function App() {
         const project = result.project as LocalProject;
         setCurrentProject(project);
         setLocalProjects((current) => current.map((item) => (item.id === project.id ? project : item)));
+        pendingRoleChangeRef.current = undefined;
       })
       .catch(() => {
+        pendingRoleChangeRef.current = undefined;
         setProjectMessage("Role changed locally, but project metadata was not updated.");
       });
   };
@@ -3449,6 +3731,7 @@ function App() {
       setIsStreaming(false);
       setStreamingMessageId(null);
       void reloadWorkbenchSnapshot().catch(() => undefined);
+      void loadAgentRuns(backendProjectId);
     }
   };
 
@@ -3709,7 +3992,7 @@ function App() {
 
     if (status !== "Approved") {
       void fetch(`/api/documents/${currentDocument.id}/sections/${selectedSection.id}/status`, {
-        body: JSON.stringify({ actorRole: currentRole, status }),
+      body: JSON.stringify({ actorRole: currentRole, status }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
       })
@@ -3718,6 +4001,21 @@ function App() {
           setGovernanceMessage("Section status changed locally, but backend persistence failed.");
         });
     }
+  };
+
+  const updateQualityCheck = async (label: string, state: QualityState) => {
+    const response = await fetch(`/api/documents/${currentDocument.id}/quality-checks`, {
+      body: JSON.stringify({ actorRole: currentRole, label, state }),
+      headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    const result = await readJsonResponse(response);
+    if (!response.ok) {
+      setGovernanceMessage(result.error ?? "Could not update the quality check.");
+      return;
+    }
+    setGovernanceMessage(state === "pass" ? "Quality check marked reviewed." : "Quality check status updated.");
+    await reloadWorkbenchSnapshot();
   };
 
   const updateSectionParagraph = (sectionId: string, paragraphIndex: number, value: string) => {
@@ -4082,6 +4380,7 @@ function App() {
           organizationUrl: adoOrganizationUrl,
           projectId: backendProjectId,
           projectReference: adoProjectReference,
+          actorRole: currentRole,
           sectionId: selectedSection.id,
         }),
         headers: { "Content-Type": "application/json" },
@@ -4610,50 +4909,93 @@ function App() {
     }
   };
 
+  const canApplyAction = (action: ProposedAction) => {
+    const documentId = getActionDocumentId(action);
+    if (!documentId) {
+      return false;
+    }
+    const stage = stages.find((candidate) =>
+      documentsByStageState[candidate.key].some((document) => document.id === documentId),
+    )?.key;
+    return stage ? hasStageCapability(currentRole, stage, "author") : false;
+  };
+
   const commandActions: CommandAction[] = [
     {
+      description: "Open the current document and its section outline.",
+      id: "open-document",
+      label: "Open current document",
+      run: () => setWorkspaceMode("document"),
+    },
+    {
+      description: "Browse standards and reference material for the current stage.",
+      id: "open-references",
+      label: "Open references",
+      run: () => setWorkspaceMode("references"),
+    },
+    {
+      description: "Resolve, import, or publish the linked Azure DevOps project.",
+      id: "open-ado",
+      label: "Open Azure DevOps",
+      run: () => { setAdoPanelOpen(true); setWorkspaceMode("ado"); },
+    },
+    ...(activeStage === "standards" ? [{
+      description: "View global specialist skills and prepare a controlled revision.",
+      id: "open-skills",
+      label: "Open agent skills",
+      run: () => setWorkspaceMode("skills"),
+    }] : []),
+    {
+      capability: "author",
       description: `Create or refine text for ${selectedSection.title}.`,
       id: "draft-section",
       label: `Draft selected section`,
       run: () => addPrompt(`Draft the ${selectedSection.title} section using the current stage context.`, [], { interviewMode: false }),
     },
     {
+      capability: "author",
       description: "Ask for the current pending proposal to be revised before Apply.",
       id: "edit-proposal",
       label: "Edit pending proposal",
       run: () => setDraftMessage(`Update the pending draft for ${selectedSection.title}: `),
     },
     {
+      capability: "author",
       description: "Add more material to the current pending proposal before Apply.",
       id: "append-proposal",
       label: "Append to pending proposal",
       run: () => setDraftMessage(`Append to the pending draft for ${selectedSection.title}: `),
     },
     {
+      capability: "author",
       description: "Suggest eTOM process and SID information model mappings.",
       id: "map-etom-sid",
       label: "Map eTOM and SID",
       run: () => addPrompt("Suggest eTOM process and SID information mappings for the selected section.", [], { interviewMode: false }),
     },
     {
+      capability: "author",
       description: "Open the API Contract workbench for parity and curl test evidence.",
       id: "open-api-contracts",
       label: "Open API contracts",
       run: () => navigateToDocument("business", "api-contracts"),
     },
     {
+      capability: "author",
       description: "Open QA coverage, BDD, runs, evidence, and defects.",
       id: "open-qa",
       label: "Open QA workbench",
       run: () => navigateToDocument("quality", "qa-assurance"),
     },
     {
+      capability: "approve",
       description: "Approve the current section if section-level checks pass.",
       id: "approve-section",
       label: "Approve selected section",
       run: () => void updateSelectedStatus("Approved"),
     },
     {
+      capability: "publish",
       description: "Publish only the approved selected section to the ADO wiki page.",
       id: "post-section-ado",
       label: "Post section to ADO",
@@ -4667,6 +5009,9 @@ function App() {
     },
   ];
   const filteredCommandActions = commandActions.filter((command) => {
+    if (command.capability && !hasStageCapability(currentRole, activeStage, command.capability)) {
+      return false;
+    }
     const query = commandQuery.trim().toLowerCase();
     if (!query) {
       return true;
@@ -4682,6 +5027,7 @@ function App() {
     References: contextualReferences.length,
     Traceability: traceabilityMap.links.length + traceabilityMap.blockers.length,
   };
+  const queueTasks = (projectWorkQueue?.tasks ?? []).slice(0, 3);
 
   const StageIcon = activeStageConfig.icon;
   const DocumentIcon = currentDocument.icon;
@@ -4695,10 +5041,32 @@ function App() {
             <span>MTN</span>
           </div>
           <div>
-            <strong>Architecture Workbench</strong>
-            <span>MTN Software Solutions</span>
+            <strong>KENTE Studio</strong>
+            <span>Architecture Workbench</span>
           </div>
         </div>
+
+        <button
+          className="studio-create-button"
+          type="button"
+          onClick={() => {
+            setProjectSwitcherOpen(true);
+            window.requestAnimationFrame(() => projectCreateInputRef.current?.focus());
+          }}
+        >
+          <Plus size={22} aria-hidden="true" />
+          Create project
+        </button>
+        <button
+          className={`studio-home-button ${workspaceMode === "home" ? "active" : ""}`}
+          type="button"
+          aria-current={workspaceMode === "home" ? "page" : undefined}
+          onClick={() => setWorkspaceMode("home")}
+        >
+          <LayoutDashboard size={20} aria-hidden="true" />
+          My work
+          {projectWorkQueue?.summary.pending ? <span>{projectWorkQueue.summary.pending}</span> : null}
+        </button>
 
         <nav className="sidebar-nav" aria-label="Workflow stages">
           <span className="sidebar-label">Stages</span>
@@ -4709,9 +5077,11 @@ function App() {
               <button
                 key={stage.key}
                 className={`sidebar-nav-item ${isActive ? "active" : ""}`}
+                aria-label={`${stage.title} ${stage.gate}`}
+                aria-current={isActive && workspaceMode === "document" ? "page" : undefined}
                 onClick={() => {
                   setActiveStage(stage.key);
-                  setWorkspaceMode("assistant");
+                  setWorkspaceMode("document");
                 }}
                 title={stageBlockerSummaries[stage.key] || undefined}
                 type="button"
@@ -4727,80 +5097,83 @@ function App() {
           })}
         </nav>
 
-        <nav className="sidebar-nav secondary" aria-label="Workbench areas">
-          <span className="sidebar-label">Workbench</span>
+        <details className="sidebar-work-queue" aria-label="My work queue">
+          <summary className="sidebar-work-heading">
+            <span className="sidebar-label">My work</span>
+            <span>{currentRole}</span>
+          </summary>
+          {queueTasks.length ? (
+            <div className="sidebar-task-list">
+              {queueTasks.map((task) => (
+                <button key={task.id} type="button" onClick={() => openWorkQueueTask(task)}>
+                  <span className={`task-severity ${task.severity}`} aria-hidden="true" />
+                  <span>
+                    <strong>{task.title}</strong>
+                    <em>{task.detail}</em>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="sidebar-empty-state">No urgent actions. Continue the selected section.</p>
+          )}
           <button
-            className={`sidebar-nav-item ${workspaceMode === "assistant" ? "active" : ""}`}
-            onClick={() => setWorkspaceMode("assistant")}
+            className="sidebar-queue-link"
             type="button"
-          >
-            <MessageSquareText size={18} aria-hidden="true" />
-            <span>
-              <strong>Assistant</strong>
-              <em>Conversation and skills</em>
-            </span>
-          </button>
-          <button
-            className={`sidebar-nav-item ${workspaceMode === "document" ? "active" : ""}`}
-            onClick={() => setWorkspaceMode("document")}
-            type="button"
-          >
-            <FileText size={18} aria-hidden="true" />
-            <span>
-              <strong>Document</strong>
-              <em>{currentDocument.type}</em>
-            </span>
-          </button>
-          <button
-            className={`sidebar-nav-item ${workspaceMode === "actions" ? "active" : ""}`}
             onClick={() => {
-              setActiveRailTab("Actions");
-              setWorkspaceMode("actions");
+              setWorkspaceMode("home");
             }}
-            type="button"
           >
-            <ClipboardList size={18} aria-hidden="true" />
-            <span>
-              <strong>Actions</strong>
-              <em>{pendingActions.length} pending</em>
-            </span>
-            {pendingActions.length > 0 && <b>{pendingActions.length}</b>}
+            Open my work
+            {projectWorkQueue?.summary.pending ? <b>{projectWorkQueue.summary.pending}</b> : null}
+          </button>
+        </details>
+
+        <nav className="sidebar-utility-nav" aria-label="Workspace utilities">
+          <button type="button" title="Conversation" aria-current={workspaceMode === "assistant" ? "page" : undefined} onClick={() => setWorkspaceMode("assistant")}>
+            <MessageSquareText size={17} aria-hidden="true" />
+            <span>Conversation</span>
+          </button>
+          <button type="button" title="Review proposed changes" aria-current={workspaceMode === "actions" ? "page" : undefined} onClick={() => setWorkspaceMode("actions")}>
+            <ClipboardList size={17} aria-hidden="true" />
+            <span>Reviews</span>
+            {visiblePendingActions.length > 0 && <b>{visiblePendingActions.length}</b>}
           </button>
           <button
-            className={`sidebar-nav-item ${workspaceMode === "ado" ? "active" : ""}`}
+            type="button"
+            title="Azure DevOps sync"
+            aria-current={workspaceMode === "ado" ? "page" : undefined}
             onClick={() => {
               setAdoPanelOpen(true);
               setWorkspaceMode("ado");
             }}
-            type="button"
           >
-            <Network size={18} aria-hidden="true" />
-            <span>
-              <strong>ADO</strong>
-              <em>{adoStatus}</em>
-            </span>
+            <Network size={17} aria-hidden="true" />
+            <span>ADO</span>
           </button>
           <button
-            className={`sidebar-nav-item ${workspaceMode === "references" ? "active" : ""}`}
-            onClick={() => setWorkspaceMode("references")}
             type="button"
+            title="Open contextual references"
+            aria-current={workspaceMode === "references" ? "page" : undefined}
+            onClick={() => {
+              setActiveRailTab("References");
+              setRightRailCollapsed(false);
+              setWorkspaceMode("references");
+            }}
           >
-            <Library size={18} aria-hidden="true" />
-            <span>
-              <strong>References</strong>
-              <em>{contextualReferences.length} relevant</em>
-            </span>
+            <Library size={17} aria-hidden="true" />
+            <span>References</span>
           </button>
-          <button
-            className={`sidebar-nav-item ${workspaceMode === "monitors" ? "active" : ""}`}
-            onClick={() => setWorkspaceMode("monitors")}
-            type="button"
-          >
-            <Radar size={18} aria-hidden="true" />
-            <span>
-              <strong>Monitors</strong>
-              <em>{monitorFindings.length} open</em>
-            </span>
+          {activeStage === "standards" && (
+            <button type="button" title="Manage global agent skills" aria-current={workspaceMode === "skills" ? "page" : undefined} onClick={() => setWorkspaceMode("skills")}>
+              <Boxes size={17} aria-hidden="true" />
+              <span>Agent skills</span>
+              {agentSkills.length > 0 && <b>{agentSkills.length}</b>}
+            </button>
+          )}
+          <button type="button" title="Monitoring" aria-current={workspaceMode === "monitors" ? "page" : undefined} onClick={() => setWorkspaceMode("monitors")}>
+            <Radar size={17} aria-hidden="true" />
+            <span>Monitoring</span>
             {monitorFindings.length > 0 && <b>{monitorFindings.length}</b>}
           </button>
         </nav>
@@ -4808,7 +5181,7 @@ function App() {
         <div className="sidebar-footer">
           <button type="button" onClick={() => setCommandPaletteOpen(true)}>
             <Settings2 size={17} aria-hidden="true" />
-            Command
+            Search actions
           </button>
           <button type="button" onClick={() => setWorkspaceMode("settings")}>
             <Columns3 size={17} aria-hidden="true" />
@@ -4820,7 +5193,7 @@ function App() {
       <section className="mobile-nav-strip" aria-label="Compact workbench navigation">
         <div className="mobile-nav-brand">
           <span>MTN</span>
-          <strong>Architecture Workbench</strong>
+          <strong>KENTE Studio</strong>
         </div>
         <label>
           <span className="mini-label">Stage</span>
@@ -4828,7 +5201,7 @@ function App() {
             value={activeStage}
             onChange={(event) => {
               setActiveStage(event.target.value as StageKey);
-              setWorkspaceMode("assistant");
+              setWorkspaceMode("document");
             }}
           >
             {stages.map((stage) => (
@@ -4858,6 +5231,7 @@ function App() {
             <option value="actions">Actions</option>
             <option value="ado">ADO</option>
             <option value="references">References</option>
+            {activeStage === "standards" ? <option value="skills">Agent skills</option> : null}
             <option value="monitors">Monitors</option>
             <option value="settings">Settings</option>
           </select>
@@ -4882,17 +5256,19 @@ function App() {
       </section>
 
       <header className="page-header">
-        <div className="page-title">
-          <p className="eyebrow">{activeStageConfig.eyebrow}</p>
-          <h1>
-            <StageIcon size={24} aria-hidden="true" />
-            {activeStageConfig.title}
-          </h1>
-          <span>{activeStageConfig.assistantRole}</span>
-        </div>
+        <button
+          className="studio-search"
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          aria-label="Search workbench actions"
+          aria-haspopup="dialog"
+        >
+          <Search size={20} aria-hidden="true" />
+          <span>Search actions, references and tools</span>
+          <kbd>Ctrl / ⌘ K</kbd>
+        </button>
 
         <div className="page-header-actions">
-          <ProcessPill process={activeProcess} />
           <ProjectContextControl
             activeProjectId={backendProjectId}
             adoOrganizationUrl={adoOrganizationUrl}
@@ -4904,6 +5280,7 @@ function App() {
             isOpen={projectSwitcherOpen}
             message={projectMessage}
             newProjectName={newProjectName}
+            newProjectInputRef={projectCreateInputRef}
             onCreateProject={createLocalProject}
             onAdoOrganizationUrlChange={setAdoOrganizationUrl}
             onAdoProjectSearchQueryChange={setAdoProjectSearchQuery}
@@ -4924,17 +5301,19 @@ function App() {
               value={currentRole}
               onChange={(event) => updateCurrentRole(event.target.value)}
             >
-              <option>Admin</option>
-              <option>Business Owner</option>
-              <option>Functional Analyst</option>
-              <option>Architect</option>
-              <option>Quality Engineer</option>
-              <option>QA Lead</option>
-              <option>Business Lead</option>
-              <option>FA Lead</option>
-              <option>Architecture Lead</option>
+              {WORKBENCH_ROLES.map((role) => <option key={role}>{role}</option>)}
             </select>
           </label>
+          <button
+            className="studio-focus-button"
+            type="button"
+            onClick={() => setFocusMode((current) => !current)}
+            aria-pressed={focusMode}
+            aria-label={focusMode ? "Exit focus mode" : "Enter focus mode"}
+            title={focusMode ? "Exit focus mode" : "Enter focus mode"}
+          >
+            {focusMode ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+          </button>
           <button
             className="theme-toggle"
             type="button"
@@ -4947,6 +5326,48 @@ function App() {
           </button>
         </div>
       </header>
+
+      <section className="work-context-bar" aria-label="Current work context">
+        <div className="work-context-primary">
+          <span className="mini-label">{activeStageConfig.eyebrow} · {activeStage === "standards" ? "Global Standards · applies to all projects" : currentProject?.name ?? "Workbench project"}</span>
+          <h1><StageIcon size={26} aria-hidden="true" />{activeStageConfig.title}</h1>
+          <span>{currentDocument.type} <span aria-hidden="true"> / </span> {selectedSection.title}</span>
+        </div>
+        <div className="work-context-actions">
+          <ProcessPill process={activeProcess} />
+          <StageStatusBadge status={stageJourneyStatuses[activeStage]} />
+          {projectWorkQueue?.summary.blocked ? (
+            <button
+              className="context-alert"
+              type="button"
+              onClick={() => {
+                setActiveRailTab("Gate");
+                setRightRailCollapsed(false);
+                setWorkspaceMode("document");
+              }}
+            >
+              {projectWorkQueue.summary.blocked} needs attention
+            </button>
+          ) : (
+            <span className="context-quiet">{projectWorkQueue?.summary.pending ?? 0} drafts awaiting review</span>
+          )}
+          {!focusMode && (
+            <button
+              className="context-inspector-button"
+              type="button"
+              onClick={() => setRightRailCollapsed((current) => !current)}
+              aria-expanded={!rightRailCollapsed}
+            >
+              {rightRailCollapsed ? "Show inspector" : "Hide inspector"}
+            </button>
+          )}
+          {focusMode && (
+            <button className="context-inspector-button" type="button" onClick={() => setFocusMode(false)}>
+              Exit focus
+            </button>
+          )}
+        </div>
+      </section>
 
       {false && !focusMode && (
         <section className={`readiness-strip ${readinessOpen ? "" : "collapsed"}`} aria-label="Functional readiness needs">
@@ -5025,15 +5446,7 @@ function App() {
               value={currentRole}
               onChange={(event) => updateCurrentRole(event.target.value)}
             >
-              <option>Admin</option>
-              <option>Business Owner</option>
-              <option>Functional Analyst</option>
-              <option>Architect</option>
-              <option>Quality Engineer</option>
-              <option>QA Lead</option>
-              <option>Business Lead</option>
-              <option>FA Lead</option>
-              <option>Architecture Lead</option>
+              {WORKBENCH_ROLES.map((role) => <option key={role}>{role}</option>)}
             </select>
           </label>
         </div>
@@ -5087,7 +5500,7 @@ function App() {
       )}
 
       <div
-        className={`workbench-grid ${workspaceMode !== "assistant" ? "with-persistent-chat" : ""}`}
+        className={`workbench-grid ${workspaceMode === "assistant" ? "assistant-layout" : ""} ${workspaceMode !== "assistant" ? "with-persistent-chat" : ""}`}
         style={
           {
             "--agent-panel-width": `${leftPanelWidth}px`,
@@ -5095,6 +5508,78 @@ function App() {
           } as CSSProperties
         }
       >
+        {workspaceMode === "home" && (
+          <section className="workspace-surface role-home-workspace" aria-label="My work">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">My work</span>
+                <h2>{roleTaskLabel(currentRole)}</h2>
+              </div>
+              <span>{queueTasks.length} priority item{queueTasks.length === 1 ? "" : "s"}</span>
+            </div>
+            <p className="role-home-intro">
+              {activeStage === "standards"
+                ? "Global standards apply to every project. Keep the baseline controlled before downstream work begins."
+                : `Project: ${currentProject?.name ?? "Workbench project"}. Start with the highest-impact item for your role.`}
+            </p>
+            <div className="role-home-grid">
+              <section className="role-home-card primary">
+                <span className="mini-label">Next best action</span>
+                {queueTasks[0] ? (
+                  <>
+                    <h3>{queueTasks[0].title}</h3>
+                    <p>{queueTasks[0].detail}</p>
+                    <button type="button" className="primary" onClick={() => openWorkQueueTask(queueTasks[0])}>
+                      Open task
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h3>Continue {activeStageConfig.title}</h3>
+                    <p>There are no role-specific blockers. Continue the current document or start the next guided draft.</p>
+                    <button type="button" className="primary" onClick={() => setWorkspaceMode("document")}>
+                      Open current work
+                    </button>
+                  </>
+                )}
+              </section>
+              <section className="role-home-card">
+                <span className="mini-label">Your authority</span>
+                <h3>{currentRole}</h3>
+                <p>
+                  {[
+                    canAuthorCurrentStage ? "author" : "",
+                    canReviewCurrentStage ? "review" : "",
+                    canApproveCurrentStage ? "approve" : "",
+                    canPublishCurrentStage ? "publish" : "",
+                  ].filter(Boolean).join(" · ") || "read-only"} {activeStageConfig.title.toLowerCase()} work.
+                </p>
+                <button type="button" onClick={() => setWorkspaceMode("document")}>Open {currentDocument.type}</button>
+              </section>
+              <section className="role-home-card">
+                <span className="mini-label">Workflow</span>
+                <h3>{activeStageConfig.gate}</h3>
+                <p>{activeStageReadinessBlockers[0]?.message ?? "No current gate blocker for this role."}</p>
+                <button type="button" onClick={() => { setActiveRailTab("Gate"); setRightRailCollapsed(false); setWorkspaceMode("document"); }}>
+                  Review gate
+                </button>
+              </section>
+            </div>
+            {queueTasks.length > 1 && (
+              <section className="role-home-list" aria-label="Other role work">
+                <span className="mini-label">Then</span>
+                {queueTasks.slice(1, 4).map((task) => (
+                  <button key={task.id} type="button" onClick={() => openWorkQueueTask(task)}>
+                    <span className={`task-severity ${task.severity}`} aria-hidden="true" />
+                    <strong>{task.title}</strong>
+                    <em>{task.detail}</em>
+                  </button>
+                ))}
+              </section>
+            )}
+          </section>
+        )}
+
         {workspaceMode === "assistant" && (
         <aside
           className={`agent-panel stage-assistant-card ${activeClarification ? "has-clarification" : ""}`}
@@ -5108,7 +5593,14 @@ function App() {
                 Stage Assistant
               </h2>
             </div>
-            <span className="role-badge">{activeStageConfig.owner}</span>
+            <div className="assistant-heading-meta">
+              {activeMethodLabels.length ? (
+                <span className="assistant-method-summary" title={contextualAgentSkills.map((skill) => skill.title).join(" · ")}>
+                  {activeMethodLabels.join(" + ")}
+                </span>
+              ) : null}
+              <span className="role-badge">{activeStageConfig.owner}</span>
+            </div>
           </div>
 
           <div
@@ -5255,17 +5747,30 @@ function App() {
                 </div>
               </section>
 
-              <section aria-label="BMAD governed stage skills">
+              <section aria-label="Governed method workflows">
                 <div className="section-title">
                   <ShieldCheck size={16} aria-hidden="true" />
-                  BMAD Skills
+                  Active method stack
+                </div>
+                <div className="active-method-stack">
+                  {contextualAgentSkills.map((skill) => (
+                    <div key={skill.id}>
+                      <span className={`method-badge ${skill.method}`}>{skill.method}</span>
+                      <strong>{skill.title}</strong>
+                      <small>{skill.methodRole ?? skill.stage}</small>
+                    </div>
+                  ))}
+                </div>
+                <div className="section-title method-workflow-title">
+                  <Route size={16} aria-hidden="true" />
+                  Guided workflows
                 </div>
                 <div className="bmad-card-list compact">
                   {activeBmadContributions.map((contribution) => (
                     <article className="bmad-card" key={contribution.id}>
                       <div className="bmad-card-heading">
                         <div>
-                          <span>{contribution.phase}</span>
+                          <span>{contribution.method === "openspec" ? "OpenSpec" : "BMAD"} · {contribution.phase}</span>
                           <strong>{contribution.title}</strong>
                         </div>
                         <button
@@ -5507,11 +6012,13 @@ function App() {
             <ApiContractWorkbench projectId={backendProjectId} />
           ) : logicalArtifactId(currentDocument.id) === "qa-assurance" ? (
             <QaWorkbench
+              canManage={canAuthorCurrentStage}
               onMessage={setGovernanceMessage}
               onRemoteRefs={mergeAdoRemoteRefs}
               organizationUrl={adoOrganizationUrl}
               projectId={backendProjectId}
               projectReference={adoProjectReference}
+              roleLabel={currentRole}
             />
           ) : (
             <div className={`document-grid ${rightRailCollapsed || focusMode ? "rail-collapsed" : ""}`}>
@@ -5653,7 +6160,8 @@ function App() {
                                   disabled={
                                     busyActionIds.has(action.id) ||
                                     action.payload.documentReady === false ||
-                                    isPolicyBlocked(action)
+                                    isPolicyBlocked(action) ||
+                                    !canApplyAction(action)
                                   }
                                   onClick={() => void applyProposedAction(action)}
                                 >
@@ -5781,15 +6289,17 @@ function App() {
                         <span className="br-uncovered-chip">Not covered by FRS — descope candidate</span>
                       )}
                       <p
-                        contentEditable
+                        contentEditable={canAuthorCurrentStage}
                         suppressContentEditableWarning
-                        onBlur={(event) =>
-                          updateSectionParagraph(
-                            selectedSection.id,
-                            index,
-                            event.currentTarget.textContent ?? "",
-                          )
-                        }
+                        onBlur={(event) => {
+                          if (canAuthorCurrentStage) {
+                            updateSectionParagraph(
+                              selectedSection.id,
+                              index,
+                              event.currentTarget.textContent ?? "",
+                            );
+                          }
+                        }}
                       >
                         {paragraph}
                       </p>
@@ -5811,6 +6321,7 @@ function App() {
                 </div>
 
                 {logicalArtifactId(currentDocument.id) === "standards-os" &&
+                  canAuthorCurrentStage &&
                   (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
                     <StandardsDocumentManager
                       category={selectedSection.id as StandardsDocumentCategory}
@@ -5846,6 +6357,11 @@ function App() {
                       }
                     />
                   )}
+                {logicalArtifactId(currentDocument.id) === "standards-os" &&
+                  !canAuthorCurrentStage &&
+                  (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
+                    <p className="role-permission-hint">Only an Admin can manage global standards files.</p>
+                  )}
 
                 <div className="trace-badges" aria-label="Traceability badges">
                   {selectedSection.badges.map((badge) => (
@@ -5863,19 +6379,19 @@ function App() {
                 </div>
 
                 <div className="review-controls" aria-label="Section review controls">
-                  <button type="button" onClick={() => updateSelectedStatus("Draft")}>
+                  {canAuthorCurrentStage && <button type="button" onClick={() => updateSelectedStatus("Draft")}>
                     <PenLine size={16} aria-hidden="true" />
                     Draft
-                  </button>
-                  <button type="button" onClick={() => updateSelectedStatus("Reviewed")}>
+                  </button>}
+                  {canReviewCurrentStage && <button type="button" onClick={() => updateSelectedStatus("Reviewed")}>
                     <ClipboardCheck size={16} aria-hidden="true" />
                     Reviewed
-                  </button>
-                  <button type="button" onClick={() => updateSelectedStatus("Approved")}>
+                  </button>}
+                  {canApproveCurrentStage && <button type="button" onClick={() => updateSelectedStatus("Approved")}>
                     <BadgeCheck size={16} aria-hidden="true" />
                     Approved
-                  </button>
-                  {currentStatus === "Approved" && (
+                  </button>}
+                  {currentStatus === "Approved" && canPublishCurrentStage && (
                     <button type="button" onClick={() => void postSelectedSectionToAdo()}>
                       <GitBranch size={16} aria-hidden="true" />
                       Post section to ADO
@@ -5886,6 +6402,9 @@ function App() {
                       <ExternalLink size={16} aria-hidden="true" />
                       Open in ADO
                     </a>
+                  )}
+                  {!canAuthorCurrentStage && !canReviewCurrentStage && !canApproveCurrentStage && (
+                    <span className="role-permission-hint">Read-only for {currentRole}</span>
                   )}
                 </div>
 
@@ -5914,7 +6433,7 @@ function App() {
                 )}
               </article>
 
-              {false && !rightRailCollapsed && !focusMode && (
+              {!rightRailCollapsed && !focusMode && (
               <aside className="governance-rail" aria-label="Governance and traceability">
                 <div className="rail-tabs" role="tablist" aria-label="Governance rail tabs">
                   {railTabs.map((tab) => (
@@ -5944,6 +6463,13 @@ function App() {
                           <div className="quality-row" key={check.label}>
                             <QualityIcon state={check.state} />
                             <span>{check.label}</span>
+                            <button
+                              type="button"
+                              onClick={() => void updateQualityCheck(check.label, "pass")}
+                              disabled={check.state === "pass"}
+                            >
+                              {check.state === "pass" ? "Reviewed" : "Mark reviewed"}
+                            </button>
                           </div>
                         ))}
                       </div>
@@ -6120,7 +6646,8 @@ function App() {
                                     disabled={
                                       busyActionIds.has(action.id) ||
                                       action.payload.documentReady === false ||
-                                      isPolicyBlocked(action)
+                                      isPolicyBlocked(action) ||
+                                      !canApplyAction(action)
                                     }
                                     onClick={() => void applyProposedAction(action)}
                                   >
@@ -6165,6 +6692,26 @@ function App() {
 
                 {activeRailTab === "Activity" && (
                   <>
+                    <div className="rail-block">
+                      <div className="section-title">
+                        <Sparkles size={16} aria-hidden="true" />
+                        Agent runs
+                      </div>
+                      <div className="agent-run-list">
+                        {agentRuns.slice(0, 5).map((run) => (
+                          <div className="agent-run-row" key={run.id}>
+                            <strong>{run.skillId ?? run.agentRole ?? "Workbench agent"}</strong>
+                            <span>{run.runtime === "responses_beta_multi_agent" ? "Responses beta" : run.runtime ?? "Compatibility"}</span>
+                            <small>
+                              {run.trace?.delegated ? `${run.trace.subagentPaths?.length ?? 0} delegates · ` : ""}
+                              {run.trace?.okfSkillIds?.length ? `${run.trace.okfSkillIds.length} OKF skills · ` : ""}
+                              {run.trace?.toolCalls ?? 0} tools · {run.status}
+                            </small>
+                          </div>
+                        ))}
+                        {!agentRuns.length ? <p>No agent runs recorded for this project.</p> : null}
+                      </div>
+                    </div>
                     <div className="rail-block">
                       <div className="section-title">
                         <MessageSquareText size={16} aria-hidden="true" />
@@ -6296,7 +6843,8 @@ function App() {
                             disabled={
                               busyActionIds.has(action.id) ||
                               action.payload.documentReady === false ||
-                              isPolicyBlocked(action)
+                              isPolicyBlocked(action) ||
+                              !canApplyAction(action)
                             }
                             onClick={() => void applyProposedAction(action)}
                           >
@@ -6371,6 +6919,77 @@ function App() {
           </section>
         )}
 
+        {workspaceMode === "skills" && (
+          <section className="workspace-surface skills-workspace" aria-label="Global agent skills">
+            <div className="workspace-surface-heading">
+              <div>
+                <span className="mini-label">Global standards</span>
+                <h2>Agent Skills</h2>
+              </div>
+              <div className="skills-heading-actions">
+                <span className={`skill-validation ${agentSkillValidation?.valid ? "valid" : "invalid"}`}>
+                  {agentSkillValidation?.valid ? "OKF valid" : "Validation required"}
+                </span>
+                <button type="button" onClick={() => void loadAgentSkills()}>Validate bundle</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentSkillMessage("");
+                    setSelectedAgentSkillId(undefined);
+                    setCreatingAgentSkill(true);
+                    setAgentSkillDialogOpen(true);
+                  }}
+                >
+                  New skill
+                </button>
+              </div>
+            </div>
+            <p className="skills-intro">
+              Active skills are global standards. They guide specialist agents and remain versioned, reviewable, and traceable across projects.
+            </p>
+            {agentSkillMessage ? <p className="skills-message">{agentSkillMessage}</p> : null}
+            {agentSkillValidation?.findings.length ? (
+              <div className="skills-findings">
+                {agentSkillValidation.findings.map((finding, index) => (
+                  <p key={`${finding.file}-${index}`} className={finding.level}>{finding.file}: {finding.message}</p>
+                ))}
+              </div>
+            ) : null}
+            <div className="skill-domain-list">
+              {groupAgentSkills(agentSkills).map(([domain, skills]) => (
+                <section className="skill-domain-group" key={domain} aria-label={`${formatSkillDomain(domain)} skills`}>
+                  <header><h3>{formatSkillDomain(domain)}</h3><span>{skills.length} skills</span></header>
+                  <div className="skills-grid">
+                    {skills.map((skill) => (
+                      <button
+                        aria-label={`View ${skill.title}`}
+                        className="skill-card"
+                        key={skill.id}
+                        type="button"
+                        onClick={() => {
+                          setAgentSkillMessage("");
+                          setSelectedAgentSkillId(skill.id);
+                          setCreatingAgentSkill(false);
+                          setAgentSkillDialogOpen(true);
+                        }}
+                      >
+                        <div><span>{skill.domain} · {skill.executionAuthority.replace(/_/g, " ")}</span><b className={skill.status}>{skill.status}</b></div>
+                        <h3>{skill.title}</h3>
+                        <p>{skill.description}</p>
+                        {skill.methodRole ? <small>Role: {skill.methodRole}</small> : null}
+                        {skill.eligibleStages.length ? <small>Stages: {skill.eligibleStages.join(", ")}</small> : null}
+                        {skill.artifactKinds.length ? <small>Artifacts: {skill.artifactKinds.join(", ")}</small> : null}
+                        <small>v{skill.version} · {skill.agentMode === "multi_agent_review" ? "Multi-agent review" : "Root-only"}</small>
+                        <span className="skill-card-open">View full skill</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </section>
+        )}
+
         {workspaceMode === "monitors" && (
           <section className="workspace-surface monitors-workspace" aria-label="Governance monitors">
             <div className="workspace-surface-heading">
@@ -6430,15 +7049,7 @@ function App() {
                   value={currentRole}
                   onChange={(event) => updateCurrentRole(event.target.value)}
                 >
-                  <option>Admin</option>
-                  <option>Business Owner</option>
-                  <option>Functional Analyst</option>
-                  <option>Architect</option>
-                  <option>Quality Engineer</option>
-                  <option>QA Lead</option>
-                  <option>Business Lead</option>
-                  <option>FA Lead</option>
-                  <option>Architecture Lead</option>
+                  {WORKBENCH_ROLES.map((role) => <option key={role}>{role}</option>)}
                 </select>
               </label>
               <label>
@@ -6552,13 +7163,15 @@ function App() {
               >
                 <Send size={18} aria-hidden="true" />
               </button>
-              <button className="open-assistant-button" type="button" onClick={() => setWorkspaceMode("assistant")}>
-                Open chat
+              <button className="open-assistant-button" type="button" aria-label="Open chat" title="Open chat" onClick={() => setWorkspaceMode("assistant")}>
+                <MessageSquareText size={18} aria-hidden="true" />
+                <span>Open chat</span>
               </button>
             </div>
           </section>
         )}
 
+        {workspaceMode === "assistant" && !focusMode && (
         <aside className="captured-rail" aria-label="Captured so far">
           <div className="captured-header">
             <div>
@@ -6672,7 +7285,17 @@ function App() {
             </div>
           </section>
         </aside>
+        )}
       </div>
+
+      <AgentSkillDialog
+        creating={creatingAgentSkill}
+        message={agentSkillMessage}
+        onClose={() => setAgentSkillDialogOpen(false)}
+        onSave={saveAgentSkillDraft}
+        open={agentSkillDialogOpen}
+        skill={selectedAgentSkill}
+      />
 
       {commandPaletteOpen && (
         <div className="command-palette-backdrop" role="presentation" onMouseDown={() => setCommandPaletteOpen(false)}>
@@ -6695,6 +7318,7 @@ function App() {
             <input
               autoFocus
               className="command-search"
+              aria-label="Search workbench actions"
               value={commandQuery}
               onChange={(event) => setCommandQuery(event.target.value)}
               placeholder="Search actions: approve, ADO, BDD, API, evidence..."
@@ -6780,7 +7404,8 @@ function App() {
                     disabled={
                       busyActionIds.has(action.id) ||
                       action.payload.documentReady === false ||
-                      isPolicyBlocked(action)
+                      isPolicyBlocked(action) ||
+                      !canApplyAction(action)
                     }
                     onClick={() => void applyProposedAction(action)}
                   >
@@ -6895,6 +7520,7 @@ function ProjectContextControl({
   isOpen,
   message,
   newProjectName,
+  newProjectInputRef,
   onAdoOrganizationUrlChange,
   onAdoProjectSearchQueryChange,
   onClearDownstreamStages,
@@ -6918,6 +7544,7 @@ function ProjectContextControl({
   isOpen: boolean;
   message: string;
   newProjectName: string;
+  newProjectInputRef: RefObject<HTMLInputElement>;
   onAdoOrganizationUrlChange: (value: string) => void;
   onAdoProjectSearchQueryChange: (value: string) => void;
   onClearDownstreamStages: () => void;
@@ -6948,6 +7575,7 @@ function ProjectContextControl({
         onClick={onToggleOpen}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
+        title={`Project: ${projectName}${adoName ? ` · ADO: ${adoName}` : ""}`}
       >
         <BriefcaseBusiness size={17} aria-hidden="true" />
         <span>
@@ -7073,6 +7701,7 @@ function ProjectContextControl({
 
           <div className="project-create-row">
             <input
+              ref={newProjectInputRef}
               type="text"
               value={newProjectName}
               onChange={(event) => onNewProjectNameChange(event.target.value)}
@@ -7921,7 +8550,7 @@ function ProcessPill({ process }: { process?: ActiveProcess }) {
     return (
       <div className="process-pill idle" aria-live="polite">
         <CheckCircle2 size={15} aria-hidden="true" />
-        <span>Ready</span>
+        <span>Assistant ready</span>
       </div>
     );
   }

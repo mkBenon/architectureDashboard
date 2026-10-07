@@ -7,6 +7,7 @@ export type BmadContribution = {
   artifact: string;
   description: string;
   id: string;
+  method?: "bmad" | "openspec";
   phase: BmadPhase;
   prompt: string;
   stageKey: BmadStageKey;
@@ -21,6 +22,7 @@ export type BmadContribution = {
 export type BmadSourceMetadata = {
   agent: string;
   artifact: string;
+  method?: "bmad" | "openspec";
   phase: BmadPhase;
   stageKey: BmadStageKey;
   targetDocumentId: string;
@@ -41,7 +43,7 @@ export type BmadReferenceMaterial = {
   url: string;
 };
 
-export const BMAD_PROMPT_MARKER = "BMAD-GOVERNED-SOURCE";
+export const BMAD_PROMPT_MARKER = "METHOD-GOVERNED-SOURCE";
 
 export const BMAD_CONTRIBUTIONS: BmadContribution[] = [
   {
@@ -189,56 +191,71 @@ export const BMAD_CONTRIBUTIONS: BmadContribution[] = [
     workflowName: "Epic and story slicing",
   },
   {
-    agent: "BMAD Test Architect",
-    artifact: "Risk-based test strategy",
-    description: "Builds risk-based QA strategy and NFR coverage from approved requirements and architecture drivers.",
-    id: "bmad-qa-risk-based-strategy",
+    agent: "OpenSpec Scenario Reviewer",
+    artifact: "Normative scenarios and coverage",
+    description: "Derives traceable QA scenarios from approved requirements and acceptance criteria.",
+    id: "openspec-qa-scenario-coverage",
+    method: "openspec",
     phase: "Planning",
     prompt:
-      "Apply BMAD Test Architect guidance to draft risk-based test strategy improvements for the selected QA section. Include NFR, traceability, evidence, and release-readiness controls.",
+      "Use OpenSpec requirement and scenario conventions to draft missing coverage for the selected QA section. Keep each scenario observable, normative, and traceable.",
     stageKey: "quality",
     targetDocumentId: "qa-assurance",
-    targetSectionId: "qa-strategy",
-    targetSectionTitle: "Test Strategy and Scope",
-    title: "Risk-Based Test Strategy",
-    workflowId: "qa.risk-based-strategy",
-    workflowName: "Risk-based QA planning",
+    targetSectionId: "test-scenarios",
+    targetSectionTitle: "Test Scenarios",
+    title: "Scenario Coverage",
+    workflowId: "openspec.specs.scenarios",
+    workflowName: "OpenSpec scenario specification",
   },
   {
-    agent: "BMAD Test Architect",
-    artifact: "ATDD scenarios and traceability",
-    description: "Drafts ATDD/BDD-ready scenarios while keeping test-case creation under human Apply.",
-    id: "bmad-qa-atdd-traceability",
+    agent: "OpenSpec Verification Reviewer",
+    artifact: "BDD scenarios and API evidence links",
+    description: "Drafts BDD-ready scenarios and contract evidence links while keeping test creation under human Apply.",
+    id: "openspec-qa-bdd-traceability",
+    method: "openspec",
     phase: "Solutioning",
     prompt:
-      "Draft ATDD and traceability improvements for the selected QA section. Use Given/When/Then language where useful and keep the output as a pending governed proposal.",
+      "Draft OpenSpec-aligned BDD and traceability improvements for the selected QA section. Use Given/When/Then and keep the output as a pending governed proposal.",
     stageKey: "quality",
     targetDocumentId: "qa-assurance",
     targetSectionId: "test-scenarios",
     targetSectionTitle: "Test Scenarios",
     title: "ATDD Traceability",
-    workflowId: "qa.atdd-traceability",
-    workflowName: "ATDD and traceability design",
+    workflowId: "openspec.verify.scenario-traceability",
+    workflowName: "OpenSpec scenario traceability",
   },
   {
-    agent: "BMAD Test Architect",
-    artifact: "Release readiness review",
-    description: "Critiques QA sign-off readiness without closing the QA gate or approving release.",
-    id: "bmad-qa-release-readiness",
+    agent: "OpenSpec Verification Reviewer",
+    artifact: "Change verification review",
+    description: "Checks completeness, correctness, and coherence without closing the QA gate or approving release.",
+    id: "openspec-qa-change-verification",
+    method: "openspec",
     phase: "Implementation",
     prompt:
-      "Review release readiness for the selected QA section. Draft proposal text covering evidence, defects, UAT status, residual risk, and blockers. Do not approve QA sign-off.",
+      "Run an OpenSpec-style change verification review for the selected QA section. Cover evidence, defects, UAT, residual risk, completeness, correctness, and coherence. Do not approve QA sign-off.",
     stageKey: "quality",
     targetDocumentId: "qa-assurance",
     targetSectionId: "defects-closure",
     targetSectionTitle: "Defects, Retest, and Closure",
-    title: "Release Readiness Review",
-    workflowId: "qa.release-readiness",
-    workflowName: "Release readiness critique",
+    title: "Change Verification",
+    workflowId: "openspec.verify.change",
+    workflowName: "OpenSpec change verification",
   },
 ];
 
 export const BMAD_REFERENCE_MATERIALS: BmadReferenceMaterial[] = [
+  {
+    accessLevel: "public",
+    documentType: "All",
+    id: "openspec-method",
+    owner: "Architecture Governance",
+    sectionTags: ["openspec", "proposal", "normative requirements", "design", "tasks", "verification"],
+    source: "OpenSpec",
+    stage: "all",
+    title: "OpenSpec",
+    type: "Specification and verification method",
+    url: "https://github.com/Fission-AI/openspec",
+  },
   {
     accessLevel: "public",
     documentType: "All",
@@ -295,8 +312,8 @@ export const BMAD_REFERENCE_MATERIALS: BmadReferenceMaterial[] = [
     sectionTags: ["bmad", "test architect", "risk based testing", "atdd", "traceability", "nfr"],
     source: "BMad Method",
     stage: "quality",
-    title: "BMad Test Architect",
-    type: "Quality engineering guidance",
+    title: "BMad Test Architect (optional module)",
+    type: "Optional quality engineering module",
     url: "https://docs.bmad-method.org/",
   },
 ];
@@ -305,6 +322,7 @@ export function bmadSourceFromContribution(contribution: BmadContribution): Bmad
   return {
     agent: contribution.agent,
     artifact: contribution.artifact,
+    method: contribution.method ?? "bmad",
     phase: contribution.phase,
     stageKey: contribution.stageKey,
     targetDocumentId: contribution.targetDocumentId,
@@ -315,9 +333,10 @@ export function bmadSourceFromContribution(contribution: BmadContribution): Bmad
 
 export function buildBmadPrompt(contribution: BmadContribution) {
   const metadata = JSON.stringify(bmadSourceFromContribution(contribution));
+  const methodName = contribution.method === "openspec" ? "OpenSpec" : "BMAD";
   return [
     `${BMAD_PROMPT_MARKER}: ${metadata}`,
-    `Run BMAD workflow "${contribution.workflowName}" as ${contribution.agent}.`,
+    `Run ${methodName} workflow "${contribution.workflowName}" as ${contribution.agent}.`,
     `Target stage: ${contribution.stageKey}. Target document: ${contribution.targetDocumentId}. Target section: ${contribution.targetSectionTitle} (${contribution.targetSectionId}).`,
     `Expected artifact: ${contribution.artifact}.`,
     contribution.prompt,
@@ -351,6 +370,7 @@ export function extractBmadSourceFromPrompt(prompt: string): BmadSourceMetadata 
     return {
       agent: parsed.agent,
       artifact: parsed.artifact,
+      method: parsed.method === "openspec" ? "openspec" : "bmad",
       phase: parsed.phase,
       stageKey: parsed.stageKey,
       targetDocumentId: parsed.targetDocumentId,
@@ -374,7 +394,7 @@ export function stripBmadPromptMetadata(prompt: string) {
       return (
         trimmed &&
         !trimmed.startsWith(`${BMAD_PROMPT_MARKER}:`) &&
-        !/^Run BMAD workflow\b/i.test(trimmed) &&
+        !/^Run (?:BMAD|OpenSpec) workflow\b/i.test(trimmed) &&
         !/^Target stage:/i.test(trimmed) &&
         !/^Expected artifact:/i.test(trimmed) &&
         !/^Governance constraints:/i.test(trimmed)

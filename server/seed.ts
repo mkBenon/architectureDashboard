@@ -669,6 +669,15 @@ export const documentsSeed: DocumentSeed[] = [
         ],
       },
       {
+        id: "technology-view",
+        title: "Technology and Deployment Architecture",
+        status: "Draft",
+        badges: ["Azure", "AKS", "Networking", "Observability"],
+        body: [
+          "Technology and Deployment Architecture captures environments, Azure platform services, AKS or runtime topology, networking, resilience, observability, and release controls.",
+        ],
+      },
+      {
         id: "security-technology",
         title: "Security and Technology Notes",
         status: "Draft",

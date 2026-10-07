@@ -1,6 +1,8 @@
 import OpenAI from "openai";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop, type AgentToolEvent } from "./agent/loop.js";
+import { runResponsesBetaAgent, type ResponsesBetaTrace } from "./agent/responses-beta-runtime.js";
+import { buildOkfSkillContext } from "./okf-skills.js";
 import {
   clampConfidence,
   isAdviceOnlyAnswer,
@@ -44,7 +46,7 @@ import {
   validateDocumentReadyText,
 } from "./document-readiness.js";
 import type { BddDraft, ChatContext, ProposedAction, ProposedActionPayload, SectionStatus, SectionVisualDraft } from "./types.js";
-import { extractBmadSourceFromPrompt, stripBmadPromptMetadata } from "../src/bmadCatalog.js";
+import { BMAD_PROMPT_MARKER, extractBmadSourceFromPrompt, stripBmadPromptMetadata } from "../src/bmadCatalog.js";
 import { buildInterviewProposalPrompt } from "./stage-interview.js";
 import { extractTextFromUploadFileSync } from "./document-text.js";
 
@@ -316,7 +318,7 @@ export async function streamAssistantResponse(
   const onStep = (event: AgentToolEvent) => {
     const recorded = recordAgentStep(db, run.id, {
       detail: event.detail,
-      kind: "tool",
+      kind: event.kind ?? "tool",
       label: event.label,
       name: event.name,
       status: event.ok ? "ok" : "error",
@@ -329,7 +331,7 @@ export async function streamAssistantResponse(
       status: recorded.status,
     });
   };
-  const { action: actionDraft, actions: multiActionDrafts, source, text } = await streamAssistantGeneration(
+  const { action: actionDraft, actions: multiActionDrafts, runtimeTrace, source, text } = await streamAssistantGeneration(
     db,
     generationPrompt,
     specialistContext,
@@ -343,13 +345,31 @@ export async function streamAssistantResponse(
   });
   completeAgentRun(db, run.id, {
     messageId: assistantMessage.id,
+    model: runtimeTrace?.model,
+    providerResponseId: runtimeTrace?.providerResponseId,
+    runtime: runtimeTrace
+      ? runtimeTrace.delegated
+        ? "responses_beta_multi_agent"
+        : "responses_beta"
+      : source === "model"
+        ? "legacy_responses"
+        : "deterministic_fallback",
     source,
     status: source === "model" ? "completed" : "fallback",
+    trace: runtimeTrace,
   });
   completeAgentRun(db, supervisorRun.id, {
     messageId: assistantMessage.id,
     source: "supervisor",
     status: "completed",
+    runtime: runtimeTrace
+      ? runtimeTrace.delegated
+        ? "responses_beta_multi_agent"
+        : "responses_beta"
+      : source === "model"
+        ? "legacy_responses"
+        : "deterministic_fallback",
+    trace: runtimeTrace,
   });
   const actionDraftsToCreate = multiActionDrafts?.length ? multiActionDrafts : actionDraft ? [actionDraft] : [];
   const createdActions: ProposedAction[] = [];
@@ -467,6 +487,7 @@ async function streamAssistantGeneration(
 ): Promise<{
   action?: Pick<ProposedAction, "payload" | "rationale" | "title" | "type">;
   actions?: Array<Pick<ProposedAction, "payload" | "rationale" | "title" | "type">>;
+  runtimeTrace?: ResponsesBetaTrace;
   source: AssistantSource;
   text: string;
 }> {
@@ -480,34 +501,74 @@ async function streamAssistantGeneration(
     return { action: guarded.action, source: "fallback", text: guarded.text };
   }
 
+  const client = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    maxRetries: 0,
+    timeout: Number(process.env.OPENAI_CHAT_TIMEOUT_MS ?? 45000),
+  });
+  const imageInputs = await buildAttachedImageInputs(db, context);
+  const okfSkillContext = await buildOkfSkillContext({
+    currentDocumentId: context.currentDocumentId,
+    prompt,
+    selectedSectionId: context.selectedSectionId,
+    stage: context.activeStage,
+    stageSkillId: context.agentSkill?.skillId,
+  });
+  const runtimeParams = {
+    allowedToolNames: collectAllowedOkfTools(context.agentSkill?.allowedTools, okfSkillContext.skills),
+    client,
+    context,
+    imageInputs,
+    prompt,
+    systemPrompt: [buildSystemPrompt(context), okfSkillContext.prompt].filter(Boolean).join("\n\n"),
+    vectorStoreIds: collectVectorStoreIds(db, context.projectId),
+  };
+
   try {
-    const client = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-      maxRetries: 0,
-      timeout: Number(process.env.OPENAI_CHAT_TIMEOUT_MS ?? 45000),
-    });
-    const model = process.env.OPENAI_MODEL || "gpt-5-mini";
-    const imageInputs = await buildAttachedImageInputs(db, context);
-    const { outputText } = await runAgentLoop(
-      db,
-      {
-        allowedToolNames: context.agentSkill?.allowedTools,
-        client,
-        context,
-        imageInputs,
-        model,
-        prompt,
-        systemPrompt: buildSystemPrompt(context),
-        vectorStoreIds: collectVectorStoreIds(db, context.projectId),
-      },
-      {
-        onDelta,
-        onToolEvent: (event) => {
-          console.log(`[agent.tool] ${event.name} ${event.ok ? "ok" : "error"}`);
-          onStep?.(event);
+    let outputText = "";
+    let runtimeTrace: ResponsesBetaTrace | undefined;
+    if (process.env.OPENAI_AGENT_RUNTIME !== "legacy") {
+      try {
+        const betaResult = await runResponsesBetaAgent(db, runtimeParams, {
+          onDelta,
+          onEvent: (event) => {
+            console.log(`[agent.beta] ${event.name} ${event.ok ? "ok" : "error"}`);
+            onStep?.(event);
+          },
+        });
+        outputText = betaResult.outputText;
+        runtimeTrace = {
+          ...betaResult.trace,
+          okfSkillDigests: Object.fromEntries(okfSkillContext.skills.map((skill) => [skill.id, skill.contentDigest])),
+          okfSkillIds: okfSkillContext.skills.map((skill) => skill.id),
+        };
+      } catch (betaError) {
+        // Beta is the preferred runtime, but the established runtime keeps
+        // governed work available when a beta capability/model is unavailable.
+        console.warn("Responses beta run failed; falling back to legacy Responses runtime.", betaError);
+        onStep?.({
+          detail: betaError instanceof Error ? betaError.message : String(betaError),
+          kind: "trace",
+          label: "Responses beta unavailable; using compatibility runtime",
+          name: "responses_beta.fallback",
+          ok: false,
+        });
+      }
+    }
+    if (!outputText) {
+      const legacyResult = await runAgentLoop(
+        db,
+        { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-5.6-luna" },
+        {
+          onDelta,
+          onToolEvent: (event) => {
+            console.log(`[agent.tool] ${event.name} ${event.ok ? "ok" : "error"}`);
+            onStep?.(event);
+          },
         },
-      },
-    );
+      );
+      outputText = legacyResult.outputText;
+    }
 
     const result = finalizeModelResult((outputText || fallback.text).trim(), fallback, sourceMetadata, context, prompt);
     if (result.actions?.length) {
@@ -515,14 +576,14 @@ async function streamAssistantGeneration(
         ? result.actions.filter((item) => evaluateSkillProposalType(context.agentSkill!, item.type).allowed)
         : result.actions;
       if (allowedActions.length) {
-        return { actions: allowedActions, source: "model", text: result.text };
+        return { actions: allowedActions, runtimeTrace, source: "model", text: result.text };
       }
     }
     const guarded = applySkillProposalTypeGuard(result, context);
     if (guarded.text !== result.text) {
       onDelta(guarded.text.slice(result.text.length));
     }
-    return { action: guarded.action, source: "model", text: guarded.text };
+    return { action: guarded.action, runtimeTrace, source: "model", text: guarded.text };
   } catch (error) {
     console.error("Assistant agent loop failed; using deterministic fallback.", error);
     const guarded = applySkillProposalTypeGuard(fallback, context);
@@ -576,46 +637,42 @@ export async function generateAssistantText(
     maxRetries: 0,
     timeout: Number(process.env.OPENAI_CHAT_TIMEOUT_MS ?? 45000),
   });
-  const model = process.env.OPENAI_MODEL || "gpt-5-mini";
-
   try {
-    const response = await client.responses.create({
-      input: [
-        {
-          content: [
-            {
-              text: buildSystemPrompt(routedContext),
-              type: "input_text",
-            },
-          ],
-          role: "system",
-        },
-        {
-          content: [
-            {
-              text: prompt,
-              type: "input_text",
-            },
-            ...(await buildAttachedImageInputs(db, routedContext)),
-          ],
-          role: "user",
-        },
-      ],
-      model,
-      tools: vectorStoreIds.length
-        ? [
-            {
-              type: "file_search",
-              vector_store_ids: vectorStoreIds,
-            },
-          ]
-        : undefined,
+    const okfSkillContext = await buildOkfSkillContext({
+      currentDocumentId: routedContext.currentDocumentId,
+      prompt,
+      selectedSectionId: routedContext.selectedSectionId,
+      stage: routedContext.activeStage,
+      stageSkillId: routedContext.agentSkill?.skillId,
     });
-
-    const outputText =
-      "output_text" in response && typeof response.output_text === "string"
-        ? response.output_text
-        : fallback.text;
+    const runtimeParams = {
+      allowedToolNames: collectAllowedOkfTools(routedContext.agentSkill?.allowedTools, okfSkillContext.skills),
+      client,
+      context: routedContext,
+      imageInputs: await buildAttachedImageInputs(db, routedContext),
+      prompt,
+      systemPrompt: [buildSystemPrompt(routedContext), okfSkillContext.prompt]
+        .filter(Boolean)
+        .join("\n\n"),
+      vectorStoreIds,
+    };
+    let outputText = "";
+    if (process.env.OPENAI_AGENT_RUNTIME !== "legacy") {
+      try {
+        outputText = (await runResponsesBetaAgent(db, runtimeParams, { onDelta: () => undefined })).outputText;
+      } catch (error) {
+        console.warn("Responses beta non-streaming run failed; using compatibility runtime.", error);
+      }
+    }
+    if (!outputText) {
+      outputText = (
+        await runAgentLoop(
+          db,
+          { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-5.6-luna" },
+          { onDelta: () => undefined },
+        )
+      ).outputText;
+    }
     const result = finalizeModelResult(outputText, fallback, sourceMetadata, routedContext, prompt);
     // Callers of this non-streaming path (webhook comment triage) require a
     // drafted proposal; substitute the deterministic draft for advice-only answers.
@@ -626,6 +683,13 @@ export async function generateAssistantText(
   } catch {
     return fallback;
   }
+}
+
+function collectAllowedOkfTools(
+  stageTools: string[] | undefined,
+  skills: Array<{ allowedTools: string[] }>,
+) {
+  return [...new Set([...(stageTools ?? []), ...skills.flatMap((skill) => skill.allowedTools)])];
 }
 
 // Agent file search spans the project's own indexed uploads plus the
@@ -777,7 +841,7 @@ function finalizeModelResult(
     visualDrafts,
   };
   if (payload.bmadSource) {
-    payload.citations = uniqueStrings([...(payload.citations ?? []), "BMad Method"]);
+    payload.citations = uniqueStrings([...(payload.citations ?? []), governedMethodName(payload.bmadSource)]);
   }
   const actionType = hasBddDrafts ? "upsert_bdd_test_cases" : fallback.action.type;
   if (actionType === "replace_section_body") {
@@ -812,7 +876,7 @@ function finalizeModelResult(
           : fallback.action.type === "add_section_visuals"
           ? "Review the proposed visual block below. It is not added to the section until you click Apply."
           : "Review the generated section text below. It is not written into the document until you click Apply."}${
-          payload.bmadSource ? " BMAD guidance remains a governed proposal until a human applies it." : ""
+          payload.bmadSource ? ` ${governedMethodName(payload.bmadSource)} guidance remains a governed proposal until a human applies it.` : ""
         }`,
     },
     text: assistantMessage,
@@ -949,7 +1013,7 @@ function buildClarificationResult({
     targetSectionId: context.selectedSectionId,
   };
   if (payload.bmadSource) {
-    payload.citations = uniqueStrings([...(payload.citations ?? []), "BMad Method"]);
+    payload.citations = uniqueStrings([...(payload.citations ?? []), governedMethodName(payload.bmadSource)]);
   }
   payload.policy = evaluateAgentActionPolicy({
     actionType: "request_clarification",
@@ -1104,7 +1168,7 @@ function withBmadSource(
   const payload: ProposedActionPayload = {
     ...result.action.payload,
     bmadSource,
-    citations: uniqueStrings([...(result.action.payload.citations ?? []), "BMad Method"]),
+    citations: uniqueStrings([...(result.action.payload.citations ?? []), governedMethodName(bmadSource)]),
     documentId: bmadSource.targetDocumentId,
     sectionId: bmadSource.targetSectionId,
     targetDocumentId: bmadSource.targetDocumentId,
@@ -1125,13 +1189,17 @@ function withBmadSource(
     action: {
       ...result.action,
       payload,
-      rationale: `${result.action.rationale} BMAD guidance remains a governed proposal until a human applies it.`,
+      rationale: `${result.action.rationale} ${governedMethodName(bmadSource)} guidance remains a governed proposal until a human applies it.`,
     },
   };
 }
 
 function uniqueStrings(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function governedMethodName(source: ProposedActionPayload["bmadSource"]) {
+  return source?.method === "openspec" ? "OpenSpec" : "BMad Method";
 }
 
 function withAttachedDocumentEvidence(db: WorkbenchDb, context: ChatContext, prompt = ""): ChatContext {
@@ -1655,7 +1723,7 @@ function isLikelyInterviewAnswer(prompt: string) {
   if (!trimmed) {
     return false;
   }
-  if (trimmed.includes("BMAD-GOVERNED-SOURCE")) {
+  if (trimmed.includes(BMAD_PROMPT_MARKER)) {
     return false;
   }
   if (/[?]$/.test(trimmed)) {
@@ -2174,7 +2242,7 @@ export function buildSystemPrompt(context: ChatContext) {
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
     "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, list_standards_documents, check_brs_completeness, check_brs_frs_coverage, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
     "Organization architecture standards (templates, patterns, uploaded standards decks) are available via list_standards_documents and through file search. When a standard applies to what you are drafting, follow it and cite its title in citations.",
-    "When the user message contains BMAD-GOVERNED-SOURCE, use BMAD only as governed method guidance. Draft proposals may cite BMad Method when used, but must never approve, publish, close QA sign-off, or claim an action was applied.",
+    "When the user message contains METHOD-GOVERNED-SOURCE, use the named BMAD or OpenSpec workflow only as governed method guidance. Draft proposals must cite the selected method, but must never approve, publish, close QA sign-off, apply architecture decisions, or claim an action was applied.",
     "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
     "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",
     "Clarification loop: when critical required inputs or evidence are missing and a defensible proposal cannot be drafted, set requiresAnswerBeforeProposal to true, put direct questions in clarifyingQuestions, and leave documentDraft, visualDrafts, and bddDrafts empty. When gaps are non-critical, set requiresAnswerBeforeProposal to false, include questions in assistantMessage, and draft only what is defensible.",

@@ -9,7 +9,7 @@ const MAX_TOOL_CALLS = Number(process.env.AGENT_MAX_TOOL_CALLS ?? 8);
 
 type ImageInput = { detail: "auto"; image_url: string; type: "input_image" };
 
-export type AgentToolEvent = { detail?: string; label: string; name: string; ok: boolean };
+export type AgentToolEvent = { detail?: string; kind?: string; label: string; name: string; ok: boolean };
 
 const TOOL_LABELS: Record<string, string> = {
   check_brs_completeness: "Checking BRS completeness",

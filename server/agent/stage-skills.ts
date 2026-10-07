@@ -23,7 +23,7 @@ const COMMON_DONE_CRITERIA = [
   "No language claims the workbench, ADO, QA, or architecture gate was updated or approved.",
 ];
 
-function bmadWorkflowIds(stageKey: StageKey, targetSections: string[]) {
+function methodWorkflowIds(stageKey: StageKey, targetSections: string[]) {
   const targets = new Set(targetSections);
   return BMAD_CONTRIBUTIONS
     .filter((contribution) => contribution.stageKey === stageKey && targets.has(contribution.targetSectionId))
@@ -39,7 +39,7 @@ function artifact(
 ): StageAgentArtifactInstruction {
   return {
     artifact: artifactName,
-    bmadWorkflowIds: bmadWorkflowIds(stageKey, targetSections),
+    workflowIds: methodWorkflowIds(stageKey, targetSections),
     expectedShape,
     proposalType,
     targetSections,
@@ -609,11 +609,11 @@ export function formatStageSkillForPrompt(skill: StageAgentSkill) {
 }
 
 function formatArtifactInstruction(instruction: StageAgentArtifactInstruction) {
-  const bmad = instruction.bmadWorkflowIds?.length
-    ? ` BMAD workflows: ${instruction.bmadWorkflowIds.join(", ")}.`
+  const methods = instruction.workflowIds?.length
+    ? ` Governed workflows: ${instruction.workflowIds.join(", ")}.`
     : "";
   return [
-    `- ${instruction.artifact}: use proposal type ${instruction.proposalType}; target sections ${instruction.targetSections.join(", ")}.${bmad}`,
+    `- ${instruction.artifact}: use proposal type ${instruction.proposalType}; target sections ${instruction.targetSections.join(", ")}.${methods}`,
     `  Expected shape: ${instruction.expectedShape.join(" ")}`,
   ].join("\n");
 }

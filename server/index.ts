@@ -50,8 +50,11 @@ import {
   generateBddFromRequirements,
   generateQaFromRequirements,
   GLOBAL_STANDARDS_SCOPE_ID,
+  getDocument,
   getDefaultProjectId,
+  getApiContractState,
   getProject,
+  getProposedAction,
   getQaEvidence,
   getQaTestRun,
   getStandardsDocumentFile,
@@ -60,6 +63,7 @@ import {
   HttpError,
   createAuditEvent,
   listAuditEvents,
+  listApiContractStates,
   listChatMessages,
   listInboxActions,
   listStandardsDocuments,
@@ -91,10 +95,12 @@ import {
   setSectionVisualAdoMetadata,
   updateStandardsDocument,
   updateProject,
+  updateDocumentQualityCheck,
   updateQaTestCase,
   updateReferenceMaterial,
   updateSectionVisual,
 } from "./db.js";
+import { hasStageCapability, type WorkbenchCapability, type WorkbenchStageKey } from "../shared/role-capabilities.js";
 import { attemptApproval, attemptSectionApproval, validateDocumentGate } from "./governance.js";
 import { assertAdoWebhookSecret, handleAdoWebhook, handleAdoWebhookIntake } from "./ado-webhook.js";
 import {
@@ -107,10 +113,13 @@ import {
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "./business-alignment.js";
 import { runProjectMonitorScan, startMonitorScheduler } from "./monitor.js";
 import { computeProjectReadiness } from "./readiness.js";
+import { getProjectWorkQueue } from "./work-queue.js";
+import { listOkfSkills, selectOkfSkillsForContext, validateOkfSkillBundle, writeOkfSkillRevision } from "./okf-skills.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
 import { pullAdoProjectIntoWorkbench, searchAdoProjectsForWorkbench } from "./ado-projects.js";
 import { createDerivedWorkItemPlanProposal, createDocumentIntakeProposals } from "./workflow-context.js";
+import { getStageAgentSkill } from "./agent/stage-skills.js";
 import {
   DocumentReadinessError,
   assertDocumentReadyText,
@@ -483,6 +492,13 @@ app.get("/api/projects/:projectId/readiness", async (request) => {
   return { readiness: computeProjectReadiness(db, projectId) };
 });
 
+app.get("/api/projects/:projectId/work-queue", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  const query = (request.query ?? {}) as { role?: string };
+  return { queue: getProjectWorkQueue(db, projectId, query.role ?? "Functional Analyst") };
+});
+
 app.get("/api/projects/:projectId/traceability-map", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
@@ -493,6 +509,12 @@ app.get("/api/projects/:projectId/qa", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
   return { qa: getQaWorkbench(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/contracts", async (request) => {
+  const { projectId: rawProjectId } = request.params as { projectId: string };
+  const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
+  return { contracts: listApiContractStates(db, projectId) };
 });
 
 app.post("/api/projects/:projectId/qa/generate-from-requirements", async (request) => {
@@ -684,6 +706,121 @@ app.get("/api/projects/:projectId/agent-runs", async (request) => {
   return { agentRuns: listAgentRuns(db, projectId) };
 });
 
+app.get("/api/agent-skills", async () => {
+  return { skills: await listOkfSkills() };
+});
+
+app.get("/api/agent-skills/validate", async () => {
+  return await validateOkfSkillBundle();
+});
+
+app.get("/api/agent-skills/selection", async (request) => {
+  const query = (request.query ?? {}) as {
+    documentId?: string;
+    prompt?: string;
+    sectionId?: string;
+    stage?: StageKey;
+    stageSkillId?: string;
+  };
+  if (!query.stage || !["standards", "business", "hla", "quality"].includes(query.stage)) {
+    throw new HttpError(400, "A valid stage is required to select contextual agent skills.");
+  }
+  return {
+    skills: await selectOkfSkillsForContext({
+      currentDocumentId: query.documentId,
+      prompt: query.prompt,
+      selectedSectionId: query.sectionId,
+      stage: query.stage,
+      stageSkillId: query.stageSkillId ?? getStageAgentSkill(query.stage).skillId,
+    }),
+  };
+});
+
+app.post("/api/agent-skills/revisions", async (request) => {
+  const body = (request.body ?? {}) as {
+    agentMode?: "single_agent" | "multi_agent_review";
+    allowedAgents?: string[];
+    allowedTools?: string[];
+    approvalMode?: "none" | "before_execution" | "before_merge" | "before_release";
+    artifactKinds?: string[];
+    body?: string;
+    dependsOn?: string[];
+    description?: string;
+    domain?: string;
+    eligibleStages?: StageKey[];
+    executionAuthority?: "propose" | "execute" | "independently_verify" | "attest";
+    failureRoutes?: string[];
+    id?: string;
+    kenteDomain?: "paragon" | "microfrontend" | "microservice" | "testing" | "qa";
+    method?: "workbench" | "bmad" | "openspec" | "hybrid";
+    methodRole?: string;
+    owner?: string;
+    priority?: number;
+    promptSignals?: string[];
+    requiresPromptSignal?: boolean;
+    requiredEvidence?: string[];
+    riskLevel?: "low" | "medium" | "high" | "critical";
+    sourceUrls?: string[];
+    stage?: StageKey | "shared";
+    status?: "draft" | "active" | "deprecated";
+    subagentRoles?: string[];
+    successCriteria?: string[];
+    taskTypes?: string[];
+    targetDocuments?: string[];
+    targetSections?: string[];
+    title?: string;
+    version?: string;
+    workflowIds?: string[];
+  };
+  if (!body.id || !body.title || !body.description || !body.stage || !body.version) {
+    throw new HttpError(400, "id, title, description, stage, and version are required for an OKF skill revision.");
+  }
+  const skill = await writeOkfSkillRevision({
+    agentMode: body.agentMode ?? "single_agent",
+    allowedAgents: body.allowedAgents,
+    allowedTools: body.allowedTools ?? [],
+    approvalMode: body.approvalMode,
+    artifactKinds: body.artifactKinds,
+    body: body.body ?? "# Purpose\n\nDraft skill content.",
+    dependsOn: body.dependsOn,
+    description: body.description,
+    domain: body.domain,
+    eligibleStages: body.eligibleStages,
+    executionAuthority: body.executionAuthority,
+    failureRoutes: body.failureRoutes,
+    id: body.id,
+    kenteDomain: body.kenteDomain,
+    method: body.method,
+    methodRole: body.methodRole,
+    owner: body.owner,
+    priority: body.priority,
+    promptSignals: body.promptSignals,
+    requiresPromptSignal: body.requiresPromptSignal,
+    requiredEvidence: body.requiredEvidence,
+    riskLevel: body.riskLevel,
+    sourceUrls: body.sourceUrls,
+    stage: body.stage,
+    status: body.status ?? "draft",
+    subagentRoles: body.subagentRoles ?? [],
+    successCriteria: body.successCriteria,
+    taskTypes: body.taskTypes,
+    targetDocuments: body.targetDocuments,
+    targetSections: body.targetSections,
+    title: body.title,
+    version: body.version,
+    workflowIds: body.workflowIds,
+  });
+  createAuditEvent(db, {
+    action: "okf.skill.revision.saved",
+    actorRole: "Admin",
+    details: { status: body.status ?? "draft", version: body.version },
+    projectId: GLOBAL_STANDARDS_SCOPE_ID,
+    targetId: body.id,
+    targetType: "agent_skill",
+  });
+  return { skill, validation: await validateOkfSkillBundle() };
+});
+
 app.get("/api/projects/:projectId/monitor-findings", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
@@ -750,7 +887,13 @@ app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
 app.post("/api/chat/actions/:actionId/apply", async (request) => {
   const { actionId } = request.params as { actionId: string };
   const body = (request.body ?? {}) as { actorRole?: string; documentId?: string; sectionId?: string };
-  return applyProposedActionAndRenderVisuals(db, actionId, body.actorRole ?? "Functional Analyst", {
+  const actorRole = body.actorRole ?? "Functional Analyst";
+  const action = getProposedAction(db, actionId);
+  const documentId = body.documentId ?? action.payload.documentId ?? action.payload.targetDocumentId;
+  if (documentId) {
+    requireDocumentCapability(documentId, actorRole, "author");
+  }
+  return applyProposedActionAndRenderVisuals(db, actionId, actorRole, {
     documentId: body.documentId,
     sectionId: body.sectionId,
   });
@@ -774,14 +917,46 @@ app.post("/api/chat/actions/:actionId/revert", async (request) => {
   return revertAppliedAction(db, actionId, body.actorRole ?? "Functional Analyst");
 });
 
+function requireDocumentCapability(documentId: string, actorRole: string, capability: WorkbenchCapability) {
+  const document = getDocument(db, documentId);
+  const stage = String(document.stage_key) as WorkbenchStageKey;
+  if (!hasStageCapability(actorRole, stage, capability)) {
+    throw new HttpError(403, `${actorRole} cannot ${capability} ${stage} work. Switch to an authorized role.`);
+  }
+  return document;
+}
+
 app.patch("/api/documents/:documentId/sections/:sectionId", async (request) => {
   const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
   const body = (request.body ?? {}) as { actorRole?: string; body?: string[] };
   if (!Array.isArray(body.body)) {
     throw new HttpError(400, "body must be an array of section paragraphs.");
   }
+  requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "author");
   return {
     section: patchSection(db, documentId, sectionId, body.body, body.actorRole ?? "Functional Analyst"),
+  };
+});
+
+app.patch("/api/documents/:documentId/quality-checks", async (request) => {
+  const { documentId } = request.params as { documentId: string };
+  const body = (request.body ?? {}) as {
+    actorRole?: string;
+    label?: string;
+    state?: "pass" | "warn" | "open";
+  };
+  if (!body.label || !body.state) {
+    throw new HttpError(400, "label and state are required.");
+  }
+  requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "review");
+  return {
+    qualityCheck: updateDocumentQualityCheck(
+      db,
+      documentId,
+      body.label,
+      body.state,
+      body.actorRole ?? "Functional Analyst",
+    ),
   };
 });
 
@@ -791,6 +966,11 @@ app.post("/api/documents/:documentId/sections/:sectionId/status", async (request
   if (!body.status) {
     throw new HttpError(400, "status is required.");
   }
+  requireDocumentCapability(
+    documentId,
+    body.actorRole ?? "Functional Analyst",
+    body.status === "Reviewed" ? "review" : "author",
+  );
   return {
     section: setSectionStatus(db, documentId, sectionId, body.status, body.actorRole ?? "Functional Analyst"),
   };
@@ -803,6 +983,7 @@ app.post("/api/documents/:documentId/sections/:sectionId/approvals", async (requ
     comment?: string;
     decision?: string;
   };
+  requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "approve");
   const result = attemptSectionApproval(db, {
     actorRole: body.actorRole ?? "Functional Analyst",
     comment: body.comment ?? "",
@@ -830,6 +1011,7 @@ app.post("/api/documents/:documentId/sections/:sectionId/approvals", async (requ
 app.post("/api/documents/:documentId/approvals", async (request, reply) => {
   const { documentId } = request.params as { documentId: string };
   const body = (request.body ?? {}) as { actorRole?: string; decision?: string };
+  requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "approve");
   const result = attemptApproval(db, {
     actorRole: body.actorRole ?? "Functional Analyst",
     decision: body.decision ?? "approved",
@@ -1019,13 +1201,16 @@ app.post("/api/contracts/compare", async (request) => {
   };
   const result = compareOpenApiDocuments(body.preprodOpenApi, body.prodOpenApi);
   if (body.projectId && body.contractId) {
+    const existing = getApiContractState(db, body.projectId, body.contractId);
+    const riskAccepted = existing?.riskAccepted ?? false;
     upsertApiContractState(db, {
       data: body.contract ?? { id: body.contractId },
       id: body.contractId,
-      parityStatus: result.parityStatus,
+      parityStatus: riskAccepted ? "risk accepted" : result.parityStatus,
       projectId: body.projectId,
-      riskAccepted: result.parityStatus === "risk accepted",
+      riskAccepted,
     });
+    return { ...result, parityStatus: riskAccepted ? "risk accepted" : result.parityStatus };
   }
   return result;
 });
@@ -1102,10 +1287,14 @@ app.post("/api/risk-evidence", async (request) => {
   const projectId = fields.projectId || getDefaultProjectId(db);
   const contractId = fields.contractId || `risk-${Date.now()}`;
   const riskAccepted = Boolean(fields.riskApprover?.trim() && fields.riskRationale?.trim());
+  const existing = getApiContractState(db, projectId, contractId);
   upsertApiContractState(db, {
     data: {
+      ...(existing?.data ?? {}),
       contractId,
       evidenceFileName: evidence.fileName,
+      id: contractId,
+      name: existing?.name ?? contractId,
       riskApprover: fields.riskApprover,
       riskRationale: fields.riskRationale,
     },
@@ -1182,6 +1371,7 @@ app.post("/api/ado/wiki/push-section", async (request) => {
     organizationUrl?: string;
     projectId?: string;
     projectReference?: string;
+    actorRole?: string;
     sectionId?: string;
   };
   const projectId = resolveProjectIdFromInput(body);
@@ -1192,6 +1382,8 @@ app.post("/api/ado/wiki/push-section", async (request) => {
   if (!document || !section || !body.documentId || !body.sectionId) {
     throw new HttpError(404, "Document section was not found.");
   }
+
+  requireDocumentCapability(body.documentId, body.actorRole ?? "Functional Analyst", "publish");
 
   if (section.status !== "Approved") {
     throw new HttpError(409, "Only approved sections can be posted to ADO.");

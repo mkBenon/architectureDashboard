@@ -42,6 +42,7 @@ import {
   getStandardsDocument,
   GLOBAL_STANDARDS_SCOPE_ID,
   getQaWorkbench,
+  generateQaFromRequirements,
   getDefaultProjectId,
   getProject,
   getProposedAction,
@@ -54,6 +55,7 @@ import {
   getWorkbench,
   insertProposedAction,
   listAdoRemoteRefs,
+  listApiContractStates,
   listAgentRuns,
   listDocuments,
   listInboxActions,
@@ -75,6 +77,7 @@ import {
   setSectionStatus,
   setSectionSyncMetadata,
   updateProject,
+  updateDocumentQualityCheck,
   updateStandardsDocument,
   upsertStageInterviewAnswer,
   upsertAdoRemoteRefs,
@@ -99,6 +102,7 @@ import {
 import { triageWebhookCommentAction } from "../server/comment-triage.js";
 import { attemptSectionApproval, validateDocumentGate } from "../server/governance.js";
 import { validateDocumentReadyText } from "../server/document-readiness.js";
+import { getProjectWorkQueue } from "../server/work-queue.js";
 import {
   buildSectionDraftActions,
   buildSystemPrompt,
@@ -115,6 +119,15 @@ import { evaluateAgentActionPolicy } from "../server/agent/policy.js";
 import { maybeAutoApplyAgentAction } from "../server/agent/autoapply.js";
 import { applyStageAgentRouting, selectStageAgentRouting } from "../server/agent/supervisor.js";
 import { evaluateSkillProposalType, getStageAgentSkill, listStageAgentSkills } from "../server/agent/stage-skills.js";
+import { getResponsesBetaModel, runResponsesBetaAgent, shouldDelegateToSubagents } from "../server/agent/responses-beta-runtime.js";
+import {
+  buildOkfSkillContext,
+  getOkfSkill,
+  listOkfSkills,
+  selectOkfSkillsForContext,
+  validateOkfSkillBundle,
+  writeOkfSkillRevision,
+} from "../server/okf-skills.js";
 import { isAuthRequired, isPublicRoute } from "../server/auth.js";
 import { runWithRequestActor } from "../server/request-context.js";
 import { checkBrsCompleteness, checkBrsFrsCoverage } from "../server/business-alignment.js";
@@ -124,6 +137,7 @@ import { extractDocxText } from "../server/document-text.js";
 import type { ChatContext, ProposedAction } from "../server/types.js";
 import { documentsSeed } from "../server/seed.js";
 import { getInterviewFieldsForTarget, listStageInterviewFields } from "../server/stage-interview.js";
+import { defaultStageForRole, hasStageCapability } from "../shared/role-capabilities.js";
 import {
   BMAD_CONTRIBUTIONS,
   buildBmadPrompt,
@@ -986,6 +1000,69 @@ test("section edits and statuses persist", () => {
   closeDatabase(db);
 });
 
+test("work queue surfaces reviewed sections with an actionable document target", () => {
+  const db = tempDb();
+  setSectionStatus(db, "brs", "exec-summary", "Reviewed", "Functional Analyst");
+
+  const queue = getProjectWorkQueue(db, "default-project", "Functional Analyst");
+  const review = queue.tasks.find((task) => task.kind === "review" && task.sectionId === "exec-summary");
+
+  assert.ok(review);
+  assert.equal(review.documentId, "brs");
+  assert.equal(review.stageKey, "business");
+  assert.ok(queue.summary.review >= 1);
+
+  closeDatabase(db);
+});
+
+test("quality checks can be reviewed and release the matching document gate", () => {
+  const db = tempDb();
+  const document = listDocuments(db, "default-project").find((item) => logicalArtifactId(item.id) === "brs");
+  assert.ok(document);
+
+  for (const check of document.qualityChecks) {
+    updateDocumentQualityCheck(db, document.id, check.label, "pass", "Business Lead");
+  }
+
+  const validation = validateDocumentGate(db, document.id);
+  assert.equal(validation.reasons.some((reason) => reason.includes("Open quality check")), false);
+  assert.ok(listAuditEvents(db, "default-project").some((event) => event.action === "document.quality_check.updated"));
+
+  closeDatabase(db);
+});
+
+test("API contract state upserts persist one contract and its accepted risk", () => {
+  const db = tempDb();
+  const contract = {
+    id: "customer-order-api",
+    name: "Customer Order API",
+    parityStatus: "mismatch",
+    preprodOpenApi: "{}",
+    prodOpenApi: "{}",
+  };
+
+  upsertApiContractState(db, {
+    data: contract,
+    id: contract.id,
+    parityStatus: "mismatch",
+    projectId: "default-project",
+  });
+  upsertApiContractState(db, {
+    data: { ...contract, riskApprover: "Business Lead" },
+    id: contract.id,
+    parityStatus: "risk accepted",
+    projectId: "default-project",
+    riskAccepted: true,
+  });
+
+  const contracts = listApiContractStates(db, "default-project");
+  assert.equal(contracts.length, 1);
+  assert.equal(contracts[0].parityStatus, "risk accepted");
+  assert.equal(contracts[0].riskAccepted, true);
+
+  closeDatabase(db);
+});
+
 test("seed reconciliation adds missing BRS sections without overwriting existing content", () => {
   const db = tempDb();
   patchSection(db, "brs", "exec-summary", ["Keep my edited executive summary."], "Functional Analyst");
@@ -1502,6 +1579,26 @@ test("BDD fields persist and reload through QA generation", () => {
   closeDatabase(db);
 });
 
+test("QA generation recognises functional requirements linked to BRS IDs", () => {
+  const db = tempDb();
+  patchSection(
+    db,
+    "frs",
+    "functional-reqs",
+    [
+      "FR-001 (BR-001) The channel shall retrieve and display current customer balance details.",
+      "FR-002 (BR-002) The channel shall submit a bundle order and return fulfilment status.",
+    ],
+    "Functional Analyst",
+  );
+
+  const qa = generateQaFromRequirements(db, "default-project", "Quality Engineer");
+  assert.equal(qa.coverageRows.length, 2);
+  assert.deepEqual(qa.coverageRows.map((row) => row.requirementId), ["FR-001", "FR-002"]);
+
+  closeDatabase(db);
+});
+
 test("run-level QA evidence stores file metadata and remains linked to the test case", () => {
   const db = tempDb();
   const run = createQaTestRun(db, {
@@ -1718,6 +1815,10 @@ test("BMAD contribution catalog covers every stage and targets valid governed se
   for (const stage of stages) {
     assert.ok(listBmadContributions(stage).length > 0, `${stage} has BMAD contributions`);
   }
+  assert.ok(
+    listBmadContributions("quality").every((contribution) => contribution.method === "openspec"),
+    "QA guided workflows use OpenSpec as the normative method",
+  );
 
   for (const contribution of BMAD_CONTRIBUTIONS) {
     assert.ok(contribution.workflowId, "workflow id is required");
@@ -1745,8 +1846,42 @@ test("BMAD contribution catalog covers every stage and targets valid governed se
   );
   assert.ok(references.some((reference) => reference.id.endsWith("bmad-method")));
   assert.ok(references.some((reference) => reference.id.endsWith("bmad-test-architect")));
+  assert.ok(listReferenceMaterials(db, "default-project").some((reference) => reference.source === "OpenSpec"));
 
   closeDatabase(db);
+});
+
+test("OpenSpec guided QA workflow preserves OpenSpec lineage", () => {
+  const contribution = BMAD_CONTRIBUTIONS.find((item) => item.id === "openspec-qa-change-verification")!;
+  const prompt = buildBmadPrompt(contribution);
+  const source = extractBmadSourceFromPrompt(prompt);
+  assert.equal(source?.method, "openspec");
+  assert.match(prompt, /Run OpenSpec workflow/);
+  assert.match(prompt, /METHOD-GOVERNED-SOURCE/);
+});
+
+test("OpenSpec guided QA proposal cites OpenSpec and remains governed", async () => {
+  const db = tempDb();
+  const contribution = BMAD_CONTRIBUTIONS.find((item) => item.id === "openspec-qa-change-verification")!;
+  const context = buildChatContext(db, {
+    activeStage: "quality",
+    currentDocumentId: "qa-assurance",
+    projectId: "default-project",
+    selectedSectionId: "defects-closure",
+  });
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  try {
+    delete process.env.OPENAI_API_KEY;
+    const result = await generateAssistantText(db, buildBmadPrompt(contribution), context);
+    assert.equal(result.action.payload.bmadSource?.method, "openspec");
+    assert.ok(result.action.payload.citations?.includes("OpenSpec"));
+    assert.equal(result.action.payload.citations?.includes("BMad Method"), false);
+    assert.match(result.action.rationale, /OpenSpec guidance remains a governed proposal/);
+  } finally {
+    if (previousApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousApiKey;
+    closeDatabase(db);
+  }
 });
 
 test("BMAD-guided assistant proposals preserve lineage and remain pending", async () => {
@@ -1788,7 +1923,7 @@ test("BMAD-guided assistant proposals preserve lineage and remain pending", asyn
     assert.ok(result.action.payload.citations?.includes("BMad Method"));
     assert.doesNotMatch(
       [result.action.payload.assistantMessage, ...(result.action.payload.documentDraft ?? [])].join("\n"),
-      /BMAD-GOVERNED-SOURCE|Run BMAD workflow|Governance constraints/,
+      /METHOD-GOVERNED-SOURCE|Run (?:BMAD|OpenSpec) workflow|Governance constraints/,
     );
     assert.equal(getWorkbench(db, "default-project").pendingActions.some((item) => item.id === action.id), true);
     assert.equal(maybeAutoApplyAgentAction(db, action, "Architect"), undefined);
@@ -2083,7 +2218,7 @@ test("stage agent skills define governed stage capabilities", () => {
           `${skill.skillId} artifact ${instruction.artifact} targets a known section`,
         );
       }
-      for (const workflowId of instruction.bmadWorkflowIds ?? []) {
+      for (const workflowId of instruction.workflowIds ?? []) {
         assert.ok(
           BMAD_CONTRIBUTIONS.some(
             (contribution) =>
@@ -2091,7 +2226,7 @@ test("stage agent skills define governed stage capabilities", () => {
               contribution.stageKey === skill.stageKey &&
               instruction.targetSections.includes(contribution.targetSectionId),
           ),
-          `${skill.skillId} references known BMAD workflow ${workflowId}`,
+          `${skill.skillId} references known governed workflow ${workflowId}`,
         );
       }
     }
@@ -4797,4 +4932,304 @@ test("BDD titles are generated clean: no BDD/requirement-id prefixes duplicating
     assert.doesNotMatch(testCase.title, /^(?:tc[- ]?)?(?:fr|br|req)[- ]?\d/i, `"${testCase.title}" must not start with a requirement id`);
   }
   closeDatabase(db);
+});
+
+test("OKF skill bundle is conformant and exposes active stage skills", async () => {
+  const validation = await validateOkfSkillBundle();
+  assert.equal(validation.valid, true, JSON.stringify(validation.findings));
+  const skills = await listOkfSkills();
+  assert.ok(skills.some((skill) => skill.id === "stage-skill-business-requirements" && skill.agentMode === "multi_agent_review"));
+  assert.equal((await getOkfSkill("stage-skill-quality-engineering"))?.stage, "quality");
+  assert.ok(skills.some((skill) => skill.id === "bmad-product-brief-elicitation" && skill.method === "bmad"));
+  assert.ok(skills.some((skill) => skill.id === "openspec-detailed-design" && skill.method === "openspec"));
+  assert.ok(skills.some((skill) => skill.id === "testing/author-contract-tests" && skill.domain === "testing"));
+  assert.equal((await getOkfSkill("qa/issue-skill-verification-attestation"))?.executionAuthority, "attest");
+  assert.deepEqual((await getOkfSkill("backlog/slice-user-stories"))?.eligibleStages, ["business", "hla"]);
+  assert.match((await getOkfSkill("backlog/derive-initiative-epic"))?.contentDigest ?? "", /^[a-f0-9]{64}$/);
+  assert.equal(new Set(skills.map((skill) => skill.resource)).size, skills.length, "canonical skill resources are unique");
+  assert.ok(skills.every((skill) => ["paragon", "microfrontend", "microservice", "testing", "qa"].includes(skill.kenteDomain)));
+  assert.ok(skills.every((skill) => skill.allowedAgents.length > 0));
+  assert.ok(skills.every((skill) => skill.contractYaml.includes("apiVersion: okf.kente/v1")));
+  assert.ok(skills.every((skill) => skill.contractYaml.includes("recordModelVersions: true")));
+  assert.ok(skills.every((skill) => skill.body.length > 0));
+});
+
+test("OKF method skills are selected by stage, document, section, and request", async () => {
+  const standardsBaseline = await selectOkfSkillsForContext({
+    currentDocumentId: "standards-os",
+    prompt: "Review the reusable governance baseline",
+    selectedSectionId: "standards-library",
+    stage: "standards",
+    stageSkillId: "stage-skill-standards-governance",
+  });
+  assert.ok(standardsBaseline.some((skill) => skill.id === "bmad-standards-baseline"));
+  assert.ok(!standardsBaseline.some((skill) => skill.id === "openspec-standards-change-control"));
+
+  const standardsChange = await selectOkfSkillsForContext({
+    currentDocumentId: "standards-os",
+    prompt: "Modify and version this gate with a migration plan",
+    selectedSectionId: "gates",
+    stage: "standards",
+    stageSkillId: "stage-skill-standards-governance",
+  });
+  assert.ok(standardsChange.some((skill) => skill.id === "openspec-standards-change-control"));
+
+  const brs = await selectOkfSkillsForContext({
+    currentDocumentId: "brs",
+    prompt: "Elicit a measurable business objective",
+    selectedSectionId: "objectives",
+    stage: "business",
+    stageSkillId: "stage-skill-business-requirements",
+  });
+  assert.ok(brs.some((skill) => skill.id === "bmad-product-brief-elicitation"));
+  assert.ok(!brs.some((skill) => skill.method === "openspec"));
+
+  const frs = await selectOkfSkillsForContext({
+    currentDocumentId: "frs",
+    prompt: "Define normative API acceptance scenarios",
+    selectedSectionId: "acceptance",
+    stage: "business",
+    stageSkillId: "stage-skill-business-requirements",
+  });
+  assert.ok(frs.some((skill) => skill.id === "bmad-prd-functional-requirements"));
+  assert.ok(frs.some((skill) => skill.id === "openspec-functional-delta"));
+
+  const hlaContext = await selectOkfSkillsForContext({
+    currentDocumentId: "hla-pack",
+    prompt: "Draft the architecture context",
+    selectedSectionId: "context",
+    stage: "hla",
+    stageSkillId: "stage-skill-hla-architecture",
+  });
+  assert.ok(hlaContext.some((skill) => skill.id === "bmad-architecture-design"));
+  assert.ok(!hlaContext.some((skill) => skill.id === "openspec-detailed-design"));
+
+  const hlaDesign = await selectOkfSkillsForContext({
+    currentDocumentId: "hla-pack",
+    prompt: "Create a detailed migration and rollback design",
+    selectedSectionId: "technology-view",
+    stage: "hla",
+    stageSkillId: "stage-skill-hla-architecture",
+  });
+  assert.ok(hlaDesign.some((skill) => skill.id === "bmad-architecture-design"));
+  assert.ok(hlaDesign.some((skill) => skill.id === "openspec-detailed-design"));
+
+  const qa = await selectOkfSkillsForContext({
+    currentDocumentId: "qa-assurance",
+    prompt: "Create BDD scenarios from acceptance criteria",
+    selectedSectionId: "test-cases",
+    stage: "quality",
+    stageSkillId: "stage-skill-quality-engineering",
+  });
+  assert.ok(qa.some((skill) => skill.id === "openspec-scenario-verification"));
+
+  const backlog = await selectOkfSkillsForContext({
+    currentDocumentId: "frs",
+    prompt: "Slice the approved requirements into user stories for the ADO backlog",
+    selectedSectionId: "functional-reqs",
+    stage: "business",
+    stageSkillId: "stage-skill-business-requirements",
+  });
+  assert.ok(backlog.some((skill) => skill.id === "backlog/slice-user-stories"));
+
+  const testing = await selectOkfSkillsForContext({
+    currentDocumentId: "qa-assurance",
+    prompt: "Author accessibility tests for keyboard focus and contrast",
+    selectedSectionId: "test-cases",
+    stage: "quality",
+    stageSkillId: "stage-skill-quality-engineering",
+  });
+  assert.ok(testing.some((skill) => skill.id === "testing/author-accessibility-tests"));
+
+  const independentQa = await selectOkfSkillsForContext({
+    currentDocumentId: "qa-assurance",
+    prompt: "Verify the performance SLO and issue a performance verdict",
+    selectedSectionId: "qa-strategy",
+    stage: "quality",
+    stageSkillId: "stage-skill-quality-engineering",
+  });
+  assert.ok(independentQa.some((skill) => skill.id === "qa/verify-performance-slos"));
+});
+
+test("OKF prompt context includes full instructions and source provenance", async () => {
+  const selected = await buildOkfSkillContext({
+    currentDocumentId: "frs",
+    prompt: "Draft an API acceptance scenario",
+    selectedSectionId: "acceptance",
+    stage: "business",
+    stageSkillId: "stage-skill-business-requirements",
+  });
+  assert.match(selected.prompt, /Skill instructions:/);
+  assert.match(selected.prompt, /Use SHALL or MUST for normative behavior/);
+  assert.match(selected.prompt, /github\.com\/Fission-AI\/openspec/);
+  assert.match(selected.prompt, /Content digest: sha256:[a-f0-9]{64}/);
+  assert.deepEqual(
+    selected.skills.slice(0, 3).map((skill) => skill.id),
+    ["governed-proposal-protocol", "method-routing-and-handoff", "stage-skill-business-requirements"],
+  );
+});
+
+test("OKF skill revisions preserve method targeting and provenance metadata", async () => {
+  const previousRoot = process.env.OKF_SKILLS_ROOT;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "okf-revision-"));
+  const skillDirectory = path.join(root, "skills", "business");
+  fs.mkdirSync(skillDirectory, { recursive: true });
+  fs.writeFileSync(
+    path.join(skillDirectory, "preserved-method.md"),
+    [
+      "---",
+      "type: Agent Skill",
+      "title: Preserved method",
+      "description: Preserves contextual method metadata during admin revisions.",
+      "skill_id: preserved-method",
+      "version: 1.0.0",
+      "stage: business",
+      "status: active",
+      "agent_mode: single_agent",
+      "method: bmad",
+      "method_role: discovery",
+      "domain: business-analysis",
+      "eligible_stages: [business]",
+      "execution_authority: independently_verify",
+      "required_evidence: [approved BRS]",
+      "success_criteria: [traceability preserved]",
+      "failure_routes: [return to business owner]",
+      "priority: 77",
+      "target_documents: [brs]",
+      "target_sections: [problem]",
+      "workflow_ids: [bmad-product-brief]",
+      "source_urls: [https://github.com/bmad-code-org/bmad-method]",
+      "---",
+      "",
+      "# Purpose",
+      "",
+      "Preserve metadata.",
+      "",
+      "# Workflow",
+      "",
+      "1. Review the current concept.",
+      "",
+    ].join("\n"),
+  );
+  process.env.OKF_SKILLS_ROOT = root;
+  try {
+    const revised = await writeOkfSkillRevision({
+      agentMode: "single_agent",
+      allowedTools: [],
+      body: "# Purpose\n\nRevised instructions.\n\n# Workflow\n\n1. Preserve governed metadata.",
+      description: "Updated description.",
+      id: "preserved-method",
+      stage: "business",
+      status: "active",
+      subagentRoles: [],
+      title: "Preserved method",
+      version: "1.0.1",
+    });
+    assert.equal(revised?.method, "bmad");
+    assert.equal(revised?.methodRole, "discovery");
+    assert.equal(revised?.domain, "business-analysis");
+    assert.equal(revised?.kenteDomain, "microservice");
+    assert.equal(revised?.resource, "skill://kente-sdlc/microservice/preserved-method");
+    assert.match(revised?.contractYaml ?? "", /apiVersion: okf\.kente\/v1/);
+    assert.match(revised?.contractYaml ?? "", /traceRequired: true/);
+    assert.deepEqual(revised?.eligibleStages, ["business"]);
+    assert.equal(revised?.executionAuthority, "independently_verify");
+    assert.deepEqual(revised?.requiredEvidence, ["approved BRS"]);
+    assert.deepEqual(revised?.successCriteria, ["traceability preserved"]);
+    assert.deepEqual(revised?.failureRoutes, ["return to business owner"]);
+    assert.equal(revised?.priority, 77);
+    assert.deepEqual(revised?.targetDocuments, ["brs"]);
+    assert.deepEqual(revised?.targetSections, ["problem"]);
+    assert.deepEqual(revised?.sourceUrls, ["https://github.com/bmad-code-org/bmad-method"]);
+    assert.match(revised?.body ?? "", /Revised instructions/);
+  } finally {
+    if (previousRoot === undefined) delete process.env.OKF_SKILLS_ROOT;
+    else process.env.OKF_SKILLS_ROOT = previousRoot;
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("Responses beta runtime keeps subagent text out of the visible root synthesis", async () => {
+  const answer = JSON.stringify({
+    assistantMessage: "I prepared a governed comparison.",
+    bddDrafts: [],
+    citations: [],
+    clarifyingQuestions: [],
+    confidence: 0.9,
+    documentDraft: ["The requirement has a measurable acceptance outcome."],
+    requiresAnswerBeforeProposal: false,
+    sectionDrafts: [],
+    visualDrafts: [],
+  });
+  const events = [
+    { response: { id: "resp-beta-test" }, type: "response.created" },
+    { agent: { agent_name: "/root/evidence" }, delta: "hidden", type: "response.output_text.delta" },
+    { agent: { agent_name: "/root" }, delta: answer, type: "response.output_text.delta" },
+    {
+      item: {
+        agent: { agent_name: "/root" },
+        content: [{ text: answer, type: "output_text" }],
+        type: "message",
+      },
+      type: "response.output_item.done",
+    },
+    { response: { id: "resp-beta-test", usage: { total_tokens: 42 } }, type: "response.completed" },
+  ];
+  const client = {
+    beta: {
+      responses: {
+        create: async () => ({
+          async *[Symbol.asyncIterator]() {
+            for (const event of events) yield event;
+          },
+        }),
+      },
+    },
+  };
+  const context = { activeStage: "business", projectId: "project", summary: {} } as ChatContext;
+  const deltas: string[] = [];
+  const result = await runResponsesBetaAgent({} as never, {
+    client: client as never,
+    context,
+    imageInputs: [],
+    prompt: "Compare requirement evidence and traceability.",
+    systemPrompt: "Return JSON.",
+  }, { onDelta: (delta) => deltas.push(delta) });
+  assert.equal(result.outputText, answer);
+  assert.equal(result.trace.providerResponseId, "resp-beta-test");
+  assert.deepEqual(result.trace.subagentPaths, ["/root/evidence"]);
+  assert.equal(deltas.join(""), answer);
+});
+
+test("Responses beta runtime defaults to the efficient GPT-5.6 Luna model", () => {
+  const previous = process.env.OPENAI_BETA_RESPONSES_MODEL;
+  try {
+    delete process.env.OPENAI_BETA_RESPONSES_MODEL;
+    assert.equal(getResponsesBetaModel(), "gpt-5.6-luna");
+    process.env.OPENAI_BETA_RESPONSES_MODEL = "gpt-5.6-terra";
+    assert.equal(getResponsesBetaModel(), "gpt-5.6-terra");
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_BETA_RESPONSES_MODEL;
+    else process.env.OPENAI_BETA_RESPONSES_MODEL = previous;
+  }
+});
+
+test("multi-agent delegation stays off for clarification and simple drafting", () => {
+  const base = { activeStage: "business", projectId: "project", summary: {} } as ChatContext;
+  assert.equal(shouldDelegateToSubagents("Draft the executive summary.", base), false);
+  assert.equal(shouldDelegateToSubagents("Compare the eTOM and SID coverage gaps.", base), true);
+  assert.equal(
+    shouldDelegateToSubagents("Compare coverage", { ...base, clarificationAnswer: { actionId: "a", answer: "x", originalPrompt: "x", questions: [] } }),
+    false,
+  );
+});
+
+test("role capabilities restrict authorship and approval to the owning domain roles", () => {
+  assert.equal(defaultStageForRole("QA Lead"), "quality");
+  assert.equal(hasStageCapability("Business Owner", "business", "author"), true);
+  assert.equal(hasStageCapability("Business Owner", "business", "approve"), false);
+  assert.equal(hasStageCapability("Business Lead", "business", "approve"), true);
+  assert.equal(hasStageCapability("Architect", "hla", "author"), true);
+  assert.equal(hasStageCapability("Architect", "quality", "author"), false);
+  assert.equal(hasStageCapability("Admin", "standards", "publish"), true);
 });

@@ -175,6 +175,67 @@ export type QaDefect = {
   updatedAt: string;
 };
 
+export type QaAutomationType = "functional" | "api" | "performance" | "load";
+export type QaAutomationTarget = "frontend" | "backend" | "api-contract";
+export type QaAutomationStatus = "draft" | "ready" | "running" | "passed" | "failed" | "blocked";
+
+export type QaAutomationSpec = {
+  createdAt: string;
+  enabled: boolean;
+  environment: string;
+  id: string;
+  metadata: Record<string, unknown>;
+  projectId: string;
+  requirementId?: string;
+  specPath?: string;
+  target: QaAutomationTarget;
+  testCaseId?: string;
+  title: string;
+  type: QaAutomationType;
+  updatedAt: string;
+};
+
+export type QaAutomationRun = {
+  createdAt: string;
+  durationMs?: number;
+  error?: string;
+  failed: number;
+  finishedAt?: string;
+  id: string;
+  jsonReportPath?: string;
+  passed: number;
+  projectId: string;
+  reportPath?: string;
+  skipped: number;
+  specId?: string;
+  startedAt: string;
+  status: QaAutomationStatus;
+  stderr?: string;
+  stdout?: string;
+  tracePath?: string;
+};
+
+export type QaAutomationMetric = {
+  browser?: string;
+  createdAt: string;
+  id: string;
+  journeyName?: string;
+  metricName: string;
+  metricValue: number;
+  projectId: string;
+  runId: string;
+  specId?: string;
+  target?: string;
+  unit: string;
+};
+
+export type QaPlaywrightWorkbench = {
+  metrics: QaAutomationMetric[];
+  runs: QaAutomationRun[];
+  specs: QaAutomationSpec[];
+  warning: string;
+};
+
 export type QaTestCase = {
   adoTestCaseId?: string;
   adoTestCaseWebUrl?: string;
@@ -219,6 +280,7 @@ export type QaWorkbench = {
   testCases: QaTestCase[];
   testDataSets: QaTestDataSet[];
   testRuns: QaTestRun[];
+  playwright: QaPlaywrightWorkbench;
 };
 
 export type GateValidation = {
@@ -1396,6 +1458,43 @@ export function patchSection(
     targetType: "document_section",
   });
   return updatedSection;
+}
+
+export function updateDocumentQualityCheck(
+  db: WorkbenchDb,
+  documentId: string,
+  label: string,
+  state: "pass" | "warn" | "open",
+  actorRole = "Functional Analyst",
+) {
+  const document = getDocument(db, documentId);
+  const qualityChecks = parseJson<Array<{ label: string; state: "pass" | "warn" | "open" }>>(
+    document.quality_checks_json,
+    [],
+  );
+  const index = qualityChecks.findIndex((check) => check.label === label);
+  if (index < 0) {
+    throw new HttpError(404, "Document quality check was not found.");
+  }
+
+  const now = new Date().toISOString();
+  const nextChecks = qualityChecks.map((check, checkIndex) =>
+    checkIndex === index ? { ...check, state } : check,
+  );
+  db.prepare(
+    `update documents
+     set quality_checks_json = ?, updated_at = ?
+     where id = ?`,
+  ).run(json(nextChecks), now, documentId);
+  createAuditEvent(db, {
+    action: "document.quality_check.updated",
+    actorRole,
+    details: { label, state },
+    projectId: String(document.project_id),
+    targetId: `${documentId}:${label}`,
+    targetType: "document_quality_check",
+  });
+  return nextChecks[index];
 }
 
 export function setSectionStatus(
@@ -2810,6 +2909,32 @@ export function listApiContracts(db: WorkbenchDb, projectId: string) {
     .all(projectId) as Array<Record<string, unknown>>;
 }
 
+export function listApiContractStates(db: WorkbenchDb, projectId: string) {
+  return listApiContracts(db, projectId).map((row) => ({
+    ...parseJson<Record<string, unknown>>(row.data_json, {}),
+    id: String(row.id),
+    name: String(row.name),
+    parityStatus: String(row.parity_status),
+    riskAccepted: Number(row.risk_accepted) === 1,
+  }));
+}
+
+export function getApiContractState(db: WorkbenchDb, projectId: string, contractId: string) {
+  const row = db
+    .prepare("select * from api_contracts where project_id = ? and id = ?")
+    .get(projectId, contractId) as Record<string, unknown> | undefined;
+  if (!row) {
+    return undefined;
+  }
+  return {
+    data: parseJson<Record<string, unknown>>(row.data_json, {}),
+    id: String(row.id),
+    name: String(row.name),
+    parityStatus: String(row.parity_status),
+    riskAccepted: Number(row.risk_accepted) === 1,
+  };
+}
+
 export function getQaWorkbench(db: WorkbenchDb, projectId: string): QaWorkbench {
   getProject(db, projectId);
   const scenarios = listQaScenarios(db, projectId);
@@ -2825,11 +2950,337 @@ export function getQaWorkbench(db: WorkbenchDb, projectId: string): QaWorkbench 
     evidence,
     gate: validateQaGate(db, projectId, coverageRows, defects, evidence),
     gateResults: listQaGateResults(db, projectId),
+    playwright: getQaPlaywrightWorkbench(db, projectId),
     scenarios,
     testCases,
     testDataSets,
     testRuns,
   };
+}
+
+export function getQaPlaywrightWorkbench(db: WorkbenchDb, projectId: string): QaPlaywrightWorkbench {
+  getProject(db, projectId);
+  return {
+    metrics: listQaAutomationMetrics(db, projectId),
+    runs: listQaAutomationRuns(db, projectId),
+    specs: listQaAutomationSpecs(db, projectId),
+    warning:
+      "Playwright load runs use controlled concurrency for smoke, soak, and evidence capture. Use a dedicated load engine for high-scale benchmarking.",
+  };
+}
+
+export function generateQaPlaywrightSpecs(
+  db: WorkbenchDb,
+  projectId: string,
+  input: {
+    environment?: string;
+    mode?: "selected-case" | "api-contracts" | "suite";
+    testCaseId?: string;
+    types?: QaAutomationType[];
+  } = {},
+) {
+  getProject(db, projectId);
+  const qa = getQaWorkbench(db, projectId);
+  const environment = input.environment?.trim() || "local";
+  const selectedTypes = input.types?.length ? input.types : (["functional", "api", "performance", "load"] satisfies QaAutomationType[]);
+  const targetCases = input.testCaseId
+    ? qa.testCases.filter((testCase) => testCase.id === input.testCaseId)
+    : input.mode === "selected-case"
+      ? qa.testCases.slice(0, 1)
+      : qa.testCases;
+  const generated: QaAutomationSpec[] = [];
+
+  const tx = db.transaction(() => {
+    if (selectedTypes.includes("functional")) {
+      for (const testCase of targetCases) {
+        generated.push(
+          upsertQaAutomationSpec(db, {
+            environment,
+            metadata: buildFunctionalAutomationMetadata(testCase),
+            projectId,
+            requirementId: testCase.requirementId,
+            target: "frontend",
+            testCaseId: testCase.id,
+            title: `Functional: ${testCase.title}`,
+            type: "functional",
+          }),
+        );
+      }
+    }
+
+    if (selectedTypes.includes("performance")) {
+      for (const testCase of targetCases.slice(0, Math.max(1, input.testCaseId ? 1 : 3))) {
+        generated.push(
+          upsertQaAutomationSpec(db, {
+            environment,
+            metadata: {
+              ...buildFunctionalAutomationMetadata(testCase),
+              thresholds: { navigationMs: 5000, p95Ms: 5000 },
+            },
+            projectId,
+            requirementId: testCase.requirementId,
+            target: "frontend",
+            testCaseId: testCase.id,
+            title: `Performance: ${testCase.title}`,
+            type: "performance",
+          }),
+        );
+      }
+    }
+
+    if (selectedTypes.includes("api")) {
+      const contracts = listApiContracts(db, projectId);
+      if (contracts.length) {
+        for (const contract of contracts) {
+          const contractData = parseJson<Record<string, unknown>>(contract.data_json, {});
+          generated.push(
+            upsertQaAutomationSpec(db, {
+              environment,
+              metadata: {
+                contractId: String(contract.id),
+                contractName: String(contract.name ?? contract.id),
+                expectedStatuses: [200, 201, 400, 401],
+                parityStatus: String(contract.parity_status ?? "unknown"),
+                source: contractData,
+              },
+              projectId,
+              requirementId: undefined,
+              target: "api-contract",
+              title: `API contract: ${String(contract.name ?? contract.id)}`,
+              type: "api",
+            }),
+          );
+        }
+      } else {
+        generated.push(
+          upsertQaAutomationSpec(db, {
+            environment,
+            metadata: { endpoint: "/api/health", expectedStatuses: [200], source: "backend-health" },
+            projectId,
+            target: "backend",
+            title: "API: backend health",
+            type: "api",
+          }),
+        );
+      }
+    }
+
+    if (selectedTypes.includes("load")) {
+      generated.push(
+        upsertQaAutomationSpec(db, {
+          environment,
+          metadata: {
+            concurrency: 4,
+            endpoint: "/api/health",
+            expectedStatuses: [200],
+            maxConcurrency: 8,
+            warning: "Controlled Playwright API concurrency only; not high-scale load testing.",
+          },
+          projectId,
+          target: "backend",
+          title: "Load: backend health controlled concurrency",
+          type: "load",
+        }),
+      );
+    }
+
+    createAuditEvent(db, {
+      action: "qa.playwright.generated",
+      actorRole: "Quality Engineer",
+      details: { generatedCount: generated.length, mode: input.mode ?? "suite", types: selectedTypes },
+      projectId,
+      targetId: projectId,
+      targetType: "qa_playwright",
+    });
+  });
+  tx();
+
+  return { generated, playwright: getQaPlaywrightWorkbench(db, projectId), qa: getQaWorkbench(db, projectId) };
+}
+
+export function getQaAutomationSpec(db: WorkbenchDb, specId: string): QaAutomationSpec {
+  const row = db.prepare("select * from qa_automation_specs where id = ?").get(specId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    throw new HttpError(404, "Playwright automation spec was not found.");
+  }
+  return mapQaAutomationSpecRow(row);
+}
+
+export function listQaAutomationSpecs(db: WorkbenchDb, projectId: string): QaAutomationSpec[] {
+  return (db
+    .prepare("select * from qa_automation_specs where project_id = ? order by updated_at desc, title")
+    .all(projectId) as Array<Record<string, unknown>>).map(mapQaAutomationSpecRow);
+}
+
+export function listQaAutomationRuns(db: WorkbenchDb, projectId: string): QaAutomationRun[] {
+  return (db
+    .prepare("select * from qa_automation_runs where project_id = ? order by created_at desc limit 40")
+    .all(projectId) as Array<Record<string, unknown>>).map(mapQaAutomationRunRow);
+}
+
+export function listQaAutomationMetrics(db: WorkbenchDb, projectId: string): QaAutomationMetric[] {
+  return (db
+    .prepare(
+      `select * from qa_automation_metrics
+       where project_id = ?
+       order by created_at desc
+       limit 200`,
+    )
+    .all(projectId) as Array<Record<string, unknown>>).map(mapQaAutomationMetricRow);
+}
+
+export function getQaAutomationRun(db: WorkbenchDb, runId: string): QaAutomationRun {
+  const row = db.prepare("select * from qa_automation_runs where id = ?").get(runId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    throw new HttpError(404, "Playwright automation run was not found.");
+  }
+  return mapQaAutomationRunRow(row);
+}
+
+export function createQaAutomationRun(
+  db: WorkbenchDb,
+  input: {
+    projectId: string;
+    specId?: string;
+    status?: QaAutomationStatus;
+    startedAt?: string;
+  },
+): QaAutomationRun {
+  const now = new Date().toISOString();
+  const id = randomUUID();
+  db.prepare(
+    `insert into qa_automation_runs
+      (id, project_id, spec_id, status, started_at, passed, failed, skipped, created_at)
+     values (?, ?, ?, ?, ?, 0, 0, 0, ?)`,
+  ).run(id, input.projectId, input.specId ?? null, normalizeAutomationStatus(input.status ?? "running"), input.startedAt ?? now, now);
+  createAuditEvent(db, {
+    action: "qa.playwright.run.started",
+    actorRole: "Quality Engineer",
+    details: { specId: input.specId },
+    projectId: input.projectId,
+    targetId: id,
+    targetType: "qa_automation_run",
+  });
+  return getQaAutomationRun(db, id);
+}
+
+export function finishQaAutomationRun(
+  db: WorkbenchDb,
+  runId: string,
+  patch: {
+    durationMs?: number;
+    error?: string;
+    failed?: number;
+    finishedAt?: string;
+    jsonReportPath?: string;
+    metrics?: Array<Omit<QaAutomationMetric, "createdAt" | "id" | "projectId" | "runId">>;
+    passed?: number;
+    reportPath?: string;
+    skipped?: number;
+    status: QaAutomationStatus;
+    stderr?: string;
+    stdout?: string;
+    tracePath?: string;
+  },
+): QaAutomationRun {
+  const current = getQaAutomationRun(db, runId);
+  const finishedAt = patch.finishedAt ?? new Date().toISOString();
+  db.prepare(
+    `update qa_automation_runs
+     set status = ?, finished_at = ?, duration_ms = ?, passed = ?, failed = ?, skipped = ?,
+         report_path = ?, json_report_path = ?, trace_path = ?, stdout = ?, stderr = ?, error = ?
+     where id = ?`,
+  ).run(
+    normalizeAutomationStatus(patch.status),
+    finishedAt,
+    Number.isFinite(patch.durationMs) ? Number(patch.durationMs) : null,
+    Number(patch.passed ?? 0),
+    Number(patch.failed ?? 0),
+    Number(patch.skipped ?? 0),
+    patch.reportPath ?? null,
+    patch.jsonReportPath ?? null,
+    patch.tracePath ?? null,
+    truncateLog(patch.stdout),
+    truncateLog(patch.stderr),
+    truncateLog(patch.error),
+    runId,
+  );
+  if (patch.metrics?.length) {
+    const insertMetric = db.prepare(
+      `insert into qa_automation_metrics
+        (id, run_id, project_id, spec_id, metric_name, metric_value, unit, browser, target, journey_name, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const metric of patch.metrics) {
+      insertMetric.run(
+        randomUUID(),
+        runId,
+        current.projectId,
+        metric.specId ?? current.specId ?? null,
+        metric.metricName,
+        metric.metricValue,
+        metric.unit,
+        metric.browser ?? null,
+        metric.target ?? null,
+        metric.journeyName ?? null,
+        finishedAt,
+      );
+    }
+  }
+  createAuditEvent(db, {
+    action: "qa.playwright.run.finished",
+    actorRole: "Quality Engineer",
+    details: { failed: patch.failed ?? 0, passed: patch.passed ?? 0, status: patch.status },
+    projectId: current.projectId,
+    targetId: runId,
+    targetType: "qa_automation_run",
+  });
+  return getQaAutomationRun(db, runId);
+}
+
+export function attachQaAutomationRunToEvidence(
+  db: WorkbenchDb,
+  runId: string,
+  input: {
+    actualResult?: string;
+    environment?: string;
+    fileName?: string;
+    localPath?: string;
+    mimeType?: string;
+    notes?: string;
+  } = {},
+) {
+  const automationRun = getQaAutomationRun(db, runId);
+  const spec = automationRun.specId ? getQaAutomationSpec(db, automationRun.specId) : undefined;
+  if (!spec?.testCaseId) {
+    return { automationRun, evidence: undefined, qaRun: undefined };
+  }
+  const qaRun = createQaTestRun(db, {
+    actualResult:
+      input.actualResult ??
+      `Playwright ${spec.type} automation ${automationRun.status}. Passed: ${automationRun.passed}; failed: ${automationRun.failed}.`,
+    durationMs: automationRun.durationMs,
+    environment: input.environment ?? spec.environment,
+    projectId: automationRun.projectId,
+    status: automationRun.status === "passed" ? "passed" : automationRun.status === "failed" ? "failed" : "blocked",
+    testCaseId: spec.testCaseId,
+  });
+  const evidence = createQaTestEvidence(db, {
+    evidenceType: "file",
+    fileName: input.fileName ?? "playwright-report.html",
+    fileSize: input.localPath ? safeFileSize(input.localPath) : undefined,
+    localPath: input.localPath,
+    mimeType: input.mimeType ?? "text/html",
+    notes: input.notes ?? `Playwright automation evidence for ${spec.title}.`,
+    projectId: automationRun.projectId,
+    runId: qaRun.id,
+    testCaseId: spec.testCaseId,
+  });
+  return { automationRun, evidence, qaRun };
 }
 
 export function generateQaFromRequirements(
@@ -3827,8 +4278,12 @@ export type AgentRunRecord = {
   projectId: string;
   prompt: string;
   routingDecision?: AgentRoutingDecision;
+  runtime?: string;
   sessionId?: string;
   skillId?: string;
+  trace?: Record<string, unknown>;
+  providerResponseId?: string;
+  model?: string;
   source?: string;
   stageKey?: StageKey;
   status: string;
@@ -3846,6 +4301,7 @@ export function createAgentRun(
     projectId: string;
     prompt: string;
     routingDecision?: AgentRoutingDecision;
+    runtime?: string;
     sessionId?: string;
     skillId?: string;
     stageKey?: StageKey;
@@ -3856,10 +4312,10 @@ export function createAgentRun(
   db.prepare(
     `insert into agent_runs (
        id, project_id, session_id, parent_run_id, prompt, status, source, step_count,
-       agent_role, agent_kind, stage_key, skill_id, routing_decision_json, handoff_reason,
+       agent_role, agent_kind, stage_key, skill_id, routing_decision_json, handoff_reason, runtime,
        created_at
      )
-     values (?, ?, ?, ?, ?, 'running', null, 0, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, 'running', null, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.projectId,
@@ -3872,6 +4328,7 @@ export function createAgentRun(
     input.skillId ?? null,
     input.routingDecision ? JSON.stringify(input.routingDecision) : null,
     input.handoffReason ?? null,
+    input.runtime ?? null,
     now,
   );
   return { createdAt: now, id };
@@ -3899,11 +4356,31 @@ export function recordAgentStep(
 export function completeAgentRun(
   db: WorkbenchDb,
   runId: string,
-  input: { messageId?: string; source?: string; status: string },
+  input: {
+    messageId?: string;
+    model?: string;
+    providerResponseId?: string;
+    runtime?: string;
+    source?: string;
+    status: string;
+    trace?: Record<string, unknown>;
+  },
 ) {
   db.prepare(
-    "update agent_runs set status = ?, source = ?, message_id = ?, completed_at = ? where id = ?",
-  ).run(input.status, input.source ?? null, input.messageId ?? null, new Date().toISOString(), runId);
+    `update agent_runs
+     set status = ?, source = ?, message_id = ?, provider_response_id = ?, model = ?, runtime = coalesce(?, runtime), trace_json = ?, completed_at = ?
+     where id = ?`,
+  ).run(
+    input.status,
+    input.source ?? null,
+    input.messageId ?? null,
+    input.providerResponseId ?? null,
+    input.model ?? null,
+    input.runtime ?? null,
+    input.trace ? JSON.stringify(input.trace) : null,
+    new Date().toISOString(),
+    runId,
+  );
 }
 
 export function listAgentRuns(db: WorkbenchDb, projectId: string, limit = 20): AgentRunRecord[] {
@@ -3930,8 +4407,12 @@ export function listAgentRuns(db: WorkbenchDb, projectId: string, limit = 20): A
     projectId: String(run.project_id),
     prompt: String(run.prompt),
     routingDecision: parseJson<AgentRoutingDecision | undefined>(run.routing_decision_json, undefined),
+    runtime: typeof run.runtime === "string" ? run.runtime : undefined,
     sessionId: typeof run.session_id === "string" ? run.session_id : undefined,
     skillId: typeof run.skill_id === "string" ? run.skill_id : undefined,
+    trace: parseJson<Record<string, unknown> | undefined>(run.trace_json, undefined),
+    providerResponseId: typeof run.provider_response_id === "string" ? run.provider_response_id : undefined,
+    model: typeof run.model === "string" ? run.model : undefined,
     source: typeof run.source === "string" ? run.source : undefined,
     stageKey:
       run.stage_key === "standards" || run.stage_key === "business" || run.stage_key === "hla" || run.stage_key === "quality"
@@ -4838,6 +5319,56 @@ function migrate(db: WorkbenchDb) {
       created_at text not null
     );
 
+    create table if not exists qa_automation_specs (
+      id text primary key,
+      project_id text not null references projects(id) on delete cascade,
+      test_case_id text references test_cases(id) on delete set null,
+      requirement_id text,
+      type text not null,
+      target text not null,
+      title text not null,
+      environment text not null,
+      enabled integer not null default 1,
+      spec_path text,
+      metadata_json text not null default '{}',
+      created_at text not null,
+      updated_at text not null
+    );
+
+    create table if not exists qa_automation_runs (
+      id text primary key,
+      project_id text not null references projects(id) on delete cascade,
+      spec_id text references qa_automation_specs(id) on delete set null,
+      status text not null,
+      started_at text not null,
+      finished_at text,
+      duration_ms integer,
+      passed integer not null default 0,
+      failed integer not null default 0,
+      skipped integer not null default 0,
+      report_path text,
+      json_report_path text,
+      trace_path text,
+      stdout text,
+      stderr text,
+      error text,
+      created_at text not null
+    );
+
+    create table if not exists qa_automation_metrics (
+      id text primary key,
+      run_id text not null references qa_automation_runs(id) on delete cascade,
+      project_id text not null references projects(id) on delete cascade,
+      spec_id text references qa_automation_specs(id) on delete set null,
+      metric_name text not null,
+      metric_value real not null,
+      unit text not null,
+      browser text,
+      target text,
+      journey_name text,
+      created_at text not null
+    );
+
     create table if not exists section_versions (
       id text primary key,
       project_id text not null references projects(id) on delete cascade,
@@ -4885,6 +5416,10 @@ function migrate(db: WorkbenchDb) {
       skill_id text,
       routing_decision_json text,
       handoff_reason text,
+      runtime text,
+      provider_response_id text,
+      model text,
+      trace_json text,
       created_at text not null,
       completed_at text
     );
@@ -4952,6 +5487,10 @@ function migrate(db: WorkbenchDb) {
   ensureColumn(db, "agent_runs", "skill_id", "text");
   ensureColumn(db, "agent_runs", "routing_decision_json", "text");
   ensureColumn(db, "agent_runs", "handoff_reason", "text");
+  ensureColumn(db, "agent_runs", "runtime", "text");
+  ensureColumn(db, "agent_runs", "provider_response_id", "text");
+  ensureColumn(db, "agent_runs", "model", "text");
+  ensureColumn(db, "agent_runs", "trace_json", "text");
   ensureColumn(db, "uploads", "extracted_text", "text");
   ensureColumn(db, "uploads", "text_extraction_status", "text not null default 'pending'");
   ensureColumn(db, "uploads", "text_extraction_error", "text");
@@ -5712,7 +6251,7 @@ function extractFunctionalRequirements(db: WorkbenchDb, projectId: string) {
   const acceptanceCriteria = acceptanceSection?.body.join(" ") || "Acceptance criteria must be captured before test execution.";
   const rows = (requirementSection?.body ?? []).flatMap((paragraph) => paragraph.split(/\r?\n/));
   const requirements = rows
-    .map((line) => line.match(/\b(FR-\d+)\s*:\s*(.+)$/i))
+    .map((line) => line.match(/\b(FR-\d+)\b(?:\s*\([^)]*\))?\s*(?::|-|–|—)?\s*(.+)$/i))
     .filter((match): match is RegExpMatchArray => Boolean(match))
     .map((match) => ({
       acceptanceCriteria,
@@ -5968,6 +6507,174 @@ function mapQaDefectRow(row: Record<string, unknown>): QaDefect {
     title: String(row.title ?? ""),
     updatedAt: String(row.updated_at ?? ""),
   };
+}
+
+function mapQaAutomationSpecRow(row: Record<string, unknown>): QaAutomationSpec {
+  return {
+    createdAt: String(row.created_at ?? ""),
+    enabled: Number(row.enabled ?? 1) === 1,
+    environment: String(row.environment ?? "local"),
+    id: String(row.id),
+    metadata: parseJson<Record<string, unknown>>(row.metadata_json, {}),
+    projectId: String(row.project_id ?? ""),
+    requirementId: typeof row.requirement_id === "string" ? row.requirement_id : undefined,
+    specPath: typeof row.spec_path === "string" ? row.spec_path : undefined,
+    target: normalizeAutomationTarget(row.target),
+    testCaseId: typeof row.test_case_id === "string" ? row.test_case_id : undefined,
+    title: String(row.title ?? ""),
+    type: normalizeAutomationType(row.type),
+    updatedAt: String(row.updated_at ?? ""),
+  };
+}
+
+function mapQaAutomationRunRow(row: Record<string, unknown>): QaAutomationRun {
+  return {
+    createdAt: String(row.created_at ?? ""),
+    durationMs: typeof row.duration_ms === "number" ? row.duration_ms : undefined,
+    error: typeof row.error === "string" ? row.error : undefined,
+    failed: Number(row.failed ?? 0),
+    finishedAt: typeof row.finished_at === "string" ? row.finished_at : undefined,
+    id: String(row.id),
+    jsonReportPath: typeof row.json_report_path === "string" ? row.json_report_path : undefined,
+    passed: Number(row.passed ?? 0),
+    projectId: String(row.project_id ?? ""),
+    reportPath: typeof row.report_path === "string" ? row.report_path : undefined,
+    skipped: Number(row.skipped ?? 0),
+    specId: typeof row.spec_id === "string" ? row.spec_id : undefined,
+    startedAt: String(row.started_at ?? ""),
+    status: normalizeAutomationStatus(row.status),
+    stderr: typeof row.stderr === "string" ? row.stderr : undefined,
+    stdout: typeof row.stdout === "string" ? row.stdout : undefined,
+    tracePath: typeof row.trace_path === "string" ? row.trace_path : undefined,
+  };
+}
+
+function mapQaAutomationMetricRow(row: Record<string, unknown>): QaAutomationMetric {
+  return {
+    browser: typeof row.browser === "string" ? row.browser : undefined,
+    createdAt: String(row.created_at ?? ""),
+    id: String(row.id),
+    journeyName: typeof row.journey_name === "string" ? row.journey_name : undefined,
+    metricName: String(row.metric_name ?? ""),
+    metricValue: Number(row.metric_value ?? 0),
+    projectId: String(row.project_id ?? ""),
+    runId: String(row.run_id ?? ""),
+    specId: typeof row.spec_id === "string" ? row.spec_id : undefined,
+    target: typeof row.target === "string" ? row.target : undefined,
+    unit: String(row.unit ?? ""),
+  };
+}
+
+function upsertQaAutomationSpec(
+  db: WorkbenchDb,
+  input: {
+    environment: string;
+    metadata: Record<string, unknown>;
+    projectId: string;
+    requirementId?: string;
+    target: QaAutomationTarget;
+    testCaseId?: string;
+    title: string;
+    type: QaAutomationType;
+  },
+): QaAutomationSpec {
+  const now = new Date().toISOString();
+  const seed = `${input.type}-${input.target}-${input.testCaseId ?? input.requirementId ?? input.title}`;
+  const id = scopedProjectArtifactId(input.projectId, `pw-${slugifyId(seed)}`);
+  db.prepare(
+    `insert into qa_automation_specs
+      (id, project_id, test_case_id, requirement_id, type, target, title, environment, enabled, metadata_json, created_at, updated_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+     on conflict(id) do update set
+       test_case_id = excluded.test_case_id,
+       requirement_id = excluded.requirement_id,
+       type = excluded.type,
+       target = excluded.target,
+       title = excluded.title,
+       environment = excluded.environment,
+       metadata_json = excluded.metadata_json,
+       updated_at = excluded.updated_at`,
+  ).run(
+    id,
+    input.projectId,
+    input.testCaseId ?? null,
+    input.requirementId ?? null,
+    input.type,
+    input.target,
+    input.title,
+    input.environment,
+    json(input.metadata),
+    now,
+    now,
+  );
+  return getQaAutomationSpec(db, id);
+}
+
+export function setQaAutomationSpecPath(db: WorkbenchDb, specId: string, specPath: string) {
+  db.prepare("update qa_automation_specs set spec_path = ?, updated_at = ? where id = ?").run(
+    specPath,
+    new Date().toISOString(),
+    specId,
+  );
+  return getQaAutomationSpec(db, specId);
+}
+
+function buildFunctionalAutomationMetadata(testCase: QaTestCase) {
+  return {
+    bdd: {
+      given: testCase.bddGiven || testCase.preconditions,
+      then: testCase.bddThen || testCase.expectedResult,
+      when: testCase.bddWhen || testCase.steps[0]?.action || "the behaviour is executed",
+    },
+    dataSets: testCase.dataSets.map((dataSet) => ({
+      classification: dataSet.classification,
+      data: dataSet.data,
+      name: dataSet.name,
+    })),
+    expectedResult: testCase.expectedResult,
+    steps: testCase.steps.map((step) => ({
+      action: step.action,
+      expectedResult: step.expectedResult,
+      order: step.order,
+    })),
+    testCaseTitle: testCase.title,
+  };
+}
+
+function normalizeAutomationType(value: unknown): QaAutomationType {
+  if (value === "api" || value === "performance" || value === "load") {
+    return value;
+  }
+  return "functional";
+}
+
+function normalizeAutomationTarget(value: unknown): QaAutomationTarget {
+  if (value === "backend" || value === "api-contract") {
+    return value;
+  }
+  return "frontend";
+}
+
+function normalizeAutomationStatus(value: unknown): QaAutomationStatus {
+  if (value === "ready" || value === "running" || value === "passed" || value === "failed" || value === "blocked") {
+    return value;
+  }
+  return "draft";
+}
+
+function truncateLog(value: unknown, limit = 8000) {
+  if (typeof value !== "string" || !value) {
+    return null;
+  }
+  return value.length > limit ? `${value.slice(0, limit)}...` : value;
+}
+
+function safeFileSize(localPath: string) {
+  try {
+    return fs.statSync(localPath).size;
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeQaPriority(value: unknown): QaScenario["priority"] {

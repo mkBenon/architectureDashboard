@@ -219,7 +219,7 @@ function buildContractBdd(fixture: (typeof defaultFixtures)[number]) {
 function createDefaultContract(index = 1): ApiContract {
   return {
     acceptanceCriteria: "Given valid and invalid customer order requests, the API must return documented outcomes for 200, 201, 400, and 401.",
-    id: `contract-${Date.now()}-${index}`,
+    id: index === 1 ? "customer-order-api" : `contract-${Date.now()}-${index}`,
     linkedRequirement: "FR-002 / UC-002 Buy bundle",
     method: "POST",
     mismatches: [],
@@ -249,6 +249,7 @@ function createDefaultContract(index = 1): ApiContract {
 function ApiContractWorkbench({ projectId }: { projectId: string }) {
   const [contracts, setContracts] = useState<ApiContract[]>([createDefaultContract()]);
   const [selectedContractId, setSelectedContractId] = useState(contracts[0].id);
+  const [contractsLoaded, setContractsLoaded] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runnerError, setRunnerError] = useState("");
   const autoRunRef = useRef(false);
@@ -257,13 +258,52 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
   const gateState = getGateState(selectedContract);
 
   useEffect(() => {
-    if (autoRunRef.current) {
+    let cancelled = false;
+    autoRunRef.current = false;
+    setContractsLoaded(false);
+
+    const loadContracts = async () => {
+      try {
+        const response = await fetch(`/api/projects/${projectId}/contracts`);
+        const result = await readJsonResponse(response);
+        if (!response.ok) {
+          throw new Error(result.error ?? "Could not load API contracts.");
+        }
+        if (cancelled) {
+          return;
+        }
+        const loaded = Array.isArray(result.contracts) ? (result.contracts as ApiContract[]) : [];
+        const nextContracts = loaded.length ? loaded : [createDefaultContract()];
+        setContracts(nextContracts);
+        setSelectedContractId(nextContracts[0].id);
+      } catch (error) {
+        if (!cancelled) {
+          setRunnerError(error instanceof Error ? error.message : "Could not load API contracts.");
+          const fallback = createDefaultContract();
+          setContracts([fallback]);
+          setSelectedContractId(fallback.id);
+        }
+      } finally {
+        if (!cancelled) {
+          setContractsLoaded(true);
+        }
+      }
+    };
+
+    void loadContracts();
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!contractsLoaded || autoRunRef.current || !selectedContract) {
       return;
     }
 
     autoRunRef.current = true;
     void runAllTests(selectedContract);
-  }, []);
+  }, [contractsLoaded, selectedContract?.id]);
 
   const updateSelectedContract = (patch: Partial<ApiContract>) => {
     setContracts((current) =>
@@ -304,6 +344,9 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
   };
 
   const runAllTests = async (contract = selectedContract) => {
+    if (!contract) {
+      return;
+    }
     setIsRunning(true);
     setRunnerError("");
 

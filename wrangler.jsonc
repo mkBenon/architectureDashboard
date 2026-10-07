@@ -1,0 +1,51 @@
+{
+  // Cloudflare deployment: one Worker serves the built SPA (static assets)
+  // and proxies /api/* to the Fastify backend in a Cloudflare Container.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "architecture-workbench",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-07-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "containers": [
+    {
+      "class_name": "WorkbenchApi",
+      // Image is pre-pushed to the Cloudflare registry (Podman + wrangler's
+      // local digest pinning don't mix — see DEPLOYMENT.md):
+      //   podman build --format=docker --platform linux/amd64 -t architecture-workbench-api:deploy .
+      //   npx wrangler containers push architecture-workbench-api:deploy --path-to-docker ./scripts/podman-docker-shim.sh
+      // To build from the Dockerfile with real Docker instead, set:  "image": "./Dockerfile"
+      // NOTE: use a unique tag per backend release — reusing a tag makes
+      // wrangler report "No changes" and the container keeps the old image.
+      "image": "registry.cloudflare.com/567930c463ebe5327c544960f3cdad83/architecture-workbench-api:v20260724-1406",
+      // Demo/POC: single instance only — SQLite is single-writer and state
+      // is ephemeral (lost on restart/redeploy/sleep).
+      "max_instances": 1,
+      "instance_type": "standard-1"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WORKBENCH_API",
+        "class_name": "WorkbenchApi"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WorkbenchApi"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+  // Secrets (set with `npx wrangler secret put <NAME>`):
+  //   OPENAI_API_KEY, ADO_PAT, WEBHOOK_SECRET
+  // Plain vars can go in a "vars" block, e.g.:
+  // "vars": { "OPENAI_MODEL": "gpt-5.6-luna", "OPENAI_BETA_RESPONSES_MODEL": "gpt-5.6-luna", "AUTH_REQUIRED": "false" }
+}
