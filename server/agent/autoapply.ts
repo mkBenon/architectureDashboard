@@ -28,6 +28,7 @@ export function maybeAutoApplyAgentAction(
   action: ProposedAction,
   initiatedByRole?: string,
 ): AutoApplyResult | undefined {
+  if (action.payload.templateSource || action.payload.harnessSource) return undefined;
   if (getAutonomyLevel() !== "act") {
     return undefined;
   }

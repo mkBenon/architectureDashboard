@@ -1,0 +1,1110 @@
+{
+  "packId": "kente-sdlc",
+  "version": "1.0.0",
+  "createdAt": "2026-10-18",
+  "status": "proposed",
+  "disclaimer": "Proposed KENTE templates for Admin review; not official MTN standards.",
+  "templates": [
+    {
+      "id": "KENTE-TPL-01",
+      "slug": "standards-baseline",
+      "title": "Standards Baseline and Governance",
+      "stage": "standards",
+      "version": "1.0.0",
+      "owner": "Standards Admin",
+      "reviewer": "Domain leads",
+      "approver": "Architecture Governance",
+      "purpose": "Define the shared rules, approved references, templates and review gates used across projects.",
+      "scope": "global",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "standards-os"
+      ],
+      "wikiPath": "/Standards/Standards Setup",
+      "requiredInputs": [
+        "Current governance policy and accountable owners",
+        "Approved framework editions and licensed catalogues",
+        "Existing template and skill versions"
+      ],
+      "skillRefs": [
+        "standards/bmad-standards-baseline",
+        "standards/standards-governance-review"
+      ],
+      "files": {
+        "word": "word/standards/kente-tpl-01-standards-baseline.docx",
+        "markdown": "markdown/standards/kente-tpl-01-standards-baseline.md"
+      },
+      "sha256": {
+        "word": "cae138ce5d3e38dc609d985e97e75782dd3e47319ca8375373666b0377c102c1",
+        "markdown": "eea5a8b1240edb375694282abf438b261dbe656d35bea1966021a55ea5fad68e"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "standards-os",
+          "sectionId": "standards-library",
+          "title": "Standards Library"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "templates",
+          "title": "Document Templates"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "patterns",
+          "title": "Reusable Patterns"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "gates",
+          "title": "Governance Gates"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "rules",
+          "title": "Quality Rules"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "views",
+          "title": "Architecture Views"
+        }
+      ],
+      "recommendedSections": [
+        "Agent and skill governance",
+        "Baseline change and exceptions"
+      ]
+    },
+    {
+      "id": "KENTE-TPL-02",
+      "slug": "solution-pattern",
+      "title": "Reusable Solution Pattern",
+      "stage": "standards",
+      "version": "1.0.0",
+      "owner": "Pattern owner",
+      "reviewer": "Architecture and security reviewers",
+      "approver": "Architecture Governance",
+      "purpose": "Capture a reusable solution decision with applicability, constraints and verifiable implementation guidance.",
+      "scope": "global",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "standards-os"
+      ],
+      "wikiPath": "/Standards/Patterns/{{pattern_id}}",
+      "requiredInputs": [
+        "Problem and known uses",
+        "Relevant architecture principles and NFRs",
+        "Design and verification evidence"
+      ],
+      "skillRefs": [
+        "standards/standards-governance-review"
+      ],
+      "files": {
+        "word": "word/standards/kente-tpl-02-solution-pattern.docx",
+        "markdown": "markdown/standards/kente-tpl-02-solution-pattern.md"
+      },
+      "sha256": {
+        "word": "3a19a2687c5319ae6d748ff0f41e534c031bec91b9afd2b4bc131bc48112a0b5",
+        "markdown": "b40ba88ba2184090f194119f624dec832fb66cf72d2f68968f7f6486cd1af6d0"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-03",
+      "slug": "brs",
+      "title": "Business Requirements Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Business Owner or Functional Analyst",
+      "reviewer": "Business stakeholders",
+      "approver": "Business Lead",
+      "purpose": "Establish the business problem, measurable outcomes and agreed scope before functional elaboration.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "brs"
+      ],
+      "wikiPath": "/Business/BRS",
+      "requiredInputs": [
+        "Initiative brief and stakeholders",
+        "Current process and baseline measures",
+        "Applicable global standards"
+      ],
+      "skillRefs": [
+        "business/bmad-product-brief-elicitation",
+        "business/requirements-analysis"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-03-brs.docx",
+        "markdown": "markdown/business/kente-tpl-03-brs.md"
+      },
+      "sha256": {
+        "word": "59e4e221d010e1783353b8184e604e1f1986afb0c6d06dc4ba02bca3abd75b6a",
+        "markdown": "5fbd85f02596ad65ebad750f50b4eb9f8b2fb3f63a04e0391b6b204d74f5a199"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "brs",
+          "sectionId": "exec-summary",
+          "title": "Executive Summary"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "problem",
+          "title": "Business Problem / Opportunity"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "objectives",
+          "title": "Business Objectives"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "scope",
+          "title": "Scope and Out of Scope"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "stakeholders",
+          "title": "Stakeholders"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "asis-process",
+          "title": "Current Business Process / As-Is"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "target-process",
+          "title": "Target Business Process"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "requirements",
+          "title": "Business Requirements"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "etom",
+          "title": "eTOM Process Mapping"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "business-rules",
+          "title": "Business Rules"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "risks",
+          "title": "Risks and Dependencies"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "Assumptions",
+        "Success Measures"
+      ]
+    },
+    {
+      "id": "KENTE-TPL-04",
+      "slug": "frs",
+      "title": "Functional Requirements Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst",
+      "reviewer": "Business Owner and technical reviewers",
+      "approver": "FA Lead",
+      "purpose": "Turn approved business intent into testable behavior, information needs and integration obligations.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "frs"
+      ],
+      "wikiPath": "/Business/FRS",
+      "requiredInputs": [
+        "Approved BRs and source BRS revision",
+        "Journeys and business rules",
+        "API contracts, NFRs and mapping references"
+      ],
+      "skillRefs": [
+        "business/bmad-prd-functional-requirements",
+        "business/openspec-functional-delta"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-04-frs.docx",
+        "markdown": "markdown/business/kente-tpl-04-frs.md"
+      },
+      "sha256": {
+        "word": "025a1bdc39eb02b84cc520da560b043a2e7db7f09250d09ab52f47d8fd320cd8",
+        "markdown": "c2c54a3aa8a586cf041057236197607876d870d31611cbba601ae6dc744dff31"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "frs",
+          "sectionId": "overview",
+          "title": "Functional Overview"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "actors",
+          "title": "Actors and Personas"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "journeys",
+          "title": "User Journeys"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "use-cases",
+          "title": "Use Cases"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "functional-reqs",
+          "title": "Functional Requirements"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "nfrs",
+          "title": "Non-Functional Requirement References"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "sid",
+          "title": "Data / Information Requirements Using SID"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "integration",
+          "title": "Integration Requirements"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "acceptance",
+          "title": "Acceptance Criteria"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "matrix",
+          "title": "Traceability Matrix"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "frs-approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "eTOM alignment"
+      ]
+    },
+    {
+      "id": "KENTE-TPL-05",
+      "slug": "api-contract",
+      "title": "API Contract and Test Fixture Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst",
+      "reviewer": "API owner and QA",
+      "approver": "FA Lead with Business Lead for risk acceptance",
+      "purpose": "Define environment-compatible API behavior and repeatable fixture-based tests tied to acceptance criteria.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "api-contracts",
+        "frs"
+      ],
+      "wikiPath": "/Business/API Contracts",
+      "requiredInputs": [
+        "Linked FRs and acceptance criteria",
+        "Preprod and prod OpenAPI documents",
+        "Approved environment endpoints and synthetic fixtures"
+      ],
+      "skillRefs": [
+        "testing/author-contract-tests",
+        "qa/verify-api-event-contracts"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-05-api-contract.docx",
+        "markdown": "markdown/business/kente-tpl-05-api-contract.md"
+      },
+      "sha256": {
+        "word": "ed39247e261cd1047e35b4220c2a3b4c6c9f178e9135428fe3b43f60b30a948c",
+        "markdown": "50ed5357c399e49f673d96472854606784c77b143b1044c1e3b9c3b302d5352c"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-contract-library",
+          "title": "API Contract Library"
+        },
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-test-data",
+          "title": "JSON Test Data"
+        },
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-risk-gate",
+          "title": "Contract Risk Gate"
+        }
+      ],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-06",
+      "slug": "backlog",
+      "title": "Epic Feature Story and Task Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst or delivery planner",
+      "reviewer": "Architect and QA",
+      "approver": "Product owner and accountable domain lead",
+      "purpose": "Derive deliverable work from approved requirements and architecture without losing testability or source lineage.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "brs",
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Traceability/Matrix",
+      "requiredInputs": [
+        "Approved BRS and FRS revisions",
+        "Architecture decisions and NFRs",
+        "Existing ADO backlog and release scope"
+      ],
+      "skillRefs": [
+        "backlog/derive-initiative-epic",
+        "backlog/derive-capability-features",
+        "backlog/slice-user-stories",
+        "backlog/derive-implementation-tasks",
+        "backlog/derive-test-work-items"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-06-backlog.docx",
+        "markdown": "markdown/business/kente-tpl-06-backlog.md"
+      },
+      "sha256": {
+        "word": "94c6ab5cd4e0b345ba831255b8066afc5a98db19b3920260a800fa76a9e846a0",
+        "markdown": "a4e783ecb85a8bfd705d6ef4d825e3e69730739398aedd1fdf2841d2a244ca68"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-07",
+      "slug": "hla",
+      "title": "High Level Architecture Pack",
+      "stage": "hla",
+      "version": "1.0.0",
+      "owner": "Architect",
+      "reviewer": "Domain architects and QA",
+      "approver": "Architecture Lead",
+      "purpose": "Describe the architecture needed to realize approved requirements, including migration states and decision evidence.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "hla-pack"
+      ],
+      "wikiPath": "/Architecture/HLA",
+      "requiredInputs": [
+        "Approved BR FR AC and NFR revisions",
+        "Current system and integration inventory",
+        "Global principles patterns and risk constraints"
+      ],
+      "skillRefs": [
+        "hla/bmad-architecture-design",
+        "hla/architecture-impact-review"
+      ],
+      "files": {
+        "word": "word/hla/kente-tpl-07-hla.docx",
+        "markdown": "markdown/hla/kente-tpl-07-hla.md"
+      },
+      "sha256": {
+        "word": "ca5da659b1e63cce3697fe72fb78e1aad22636fc460374cb71350c7e7a990406",
+        "markdown": "4cbd2eb0c4bc436220a1c86d0574505dfec8ce38ea24133892894654f8db89bd"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "hla-pack",
+          "sectionId": "context",
+          "title": "Architecture Context"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "drivers",
+          "title": "Business Drivers"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "architecture-scope",
+          "title": "Scope"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "principles",
+          "title": "Architecture Principles"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "req-trace",
+          "title": "Requirements Traceability"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "asis",
+          "title": "As-Is Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "transition",
+          "title": "Transition Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "target",
+          "title": "Target Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "business-view",
+          "title": "Business Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "information-view",
+          "title": "Information Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "application-view",
+          "title": "Application and Integration Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "technology-view",
+          "title": "Technology and Deployment Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "security-technology",
+          "title": "Security and Technology Notes"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "operations-view",
+          "title": "Operations Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "raids",
+          "title": "Risks, Assumptions, Issues, Dependencies"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "adrs",
+          "title": "Architecture Decisions / ADRs"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "hla-approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "View state coverage register"
+      ]
+    },
+    {
+      "id": "KENTE-TPL-08",
+      "slug": "adr",
+      "title": "Architecture Decision Record",
+      "stage": "hla",
+      "version": "1.0.0",
+      "owner": "Decision architect",
+      "reviewer": "Affected domain owners",
+      "approver": "Architecture Lead",
+      "purpose": "Record a single consequential architecture choice and why it satisfies the approved requirement basis.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "hla-pack"
+      ],
+      "wikiPath": "/Architecture/ADRs",
+      "requiredInputs": [
+        "Decision context and requirement revisions",
+        "Candidate options and constraints",
+        "Relevant standards and patterns"
+      ],
+      "skillRefs": [
+        "hla/architecture-impact-review"
+      ],
+      "files": {
+        "word": "word/hla/kente-tpl-08-adr.docx",
+        "markdown": "markdown/hla/kente-tpl-08-adr.md"
+      },
+      "sha256": {
+        "word": "79d49743536622159efe60eed218f1ccdc1f0caa0ba4357b6987c9dbf85ce778",
+        "markdown": "ca353a0b0cec07fed7d7c2a9a946d2732abbbd69460c1ef846f5afb3dd027d27"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-09",
+      "slug": "lld",
+      "title": "Low Level Design",
+      "stage": "solution-design",
+      "version": "1.0.0",
+      "owner": "Solution designer or engineer",
+      "reviewer": "Architect security and QA",
+      "approver": "Technical design authority",
+      "purpose": "Translate accepted architecture and behavior into implementable component, data and interface design.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Solution Design/LLD",
+      "requiredInputs": [
+        "Approved HLA and ADRs",
+        "FRs ACs NFRs and API contracts",
+        "Existing component design and source repository"
+      ],
+      "skillRefs": [
+        "hla/openspec-detailed-design"
+      ],
+      "files": {
+        "word": "word/solution-design/kente-tpl-09-lld.docx",
+        "markdown": "markdown/solution-design/kente-tpl-09-lld.md"
+      },
+      "sha256": {
+        "word": "9c49173c7e859541108f46e86d84e1e2f41717791cbcf491323fa85704517092",
+        "markdown": "fb22f4405d51352d19b1f15548459429b974d9366e423960e3f2c9a3ff63c903"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-10",
+      "slug": "openspec-change",
+      "title": "OpenSpec Baseline and Change Proposal",
+      "stage": "solution-design",
+      "version": "1.0.0",
+      "owner": "Solution designer or Functional Analyst",
+      "reviewer": "Architect QA and affected owners",
+      "approver": "Accountable change authority",
+      "purpose": "Describe a proposed specification delta against a known baseline with behavioral verification and review evidence.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Solution Design/OpenSpec Changes/{{change_id}}",
+      "requiredInputs": [
+        "Current specification revision and repository",
+        "Approved change intent and source requirements",
+        "LLD and affected contracts"
+      ],
+      "skillRefs": [
+        "business/openspec-functional-delta",
+        "hla/openspec-detailed-design"
+      ],
+      "files": {
+        "word": "word/solution-design/kente-tpl-10-openspec-change.docx",
+        "markdown": "markdown/solution-design/kente-tpl-10-openspec-change.md"
+      },
+      "sha256": {
+        "word": "682cb849db7c982eb36cd8025ddecd33d1a160d438aeba77f0b29d02721f77f6",
+        "markdown": "588887f97c5cd5b6b0bf2d8b78c2151a6a56784a7c597f0d5f16aaa17f370978"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-11",
+      "slug": "test-strategy",
+      "title": "Test Strategy and Scope",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Test architect or Quality Engineer",
+      "reviewer": "Independent QA reviewer and domain owners",
+      "approver": "QA Lead",
+      "purpose": "Select risk-based test coverage from requirements and architecture before implementation and execution.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/Test Strategy",
+      "requiredInputs": [
+        "Approved FR AC NFR and HLA revisions",
+        "API contracts and delivery slices",
+        "Environment access and data policies"
+      ],
+      "skillRefs": [
+        "testing/derive-test-strategy",
+        "qa/review-test-strategy"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-11-test-strategy.docx",
+        "markdown": "markdown/quality/kente-tpl-11-test-strategy.md"
+      },
+      "sha256": {
+        "word": "7b6a4e77ac8b6017d708ad652b4cc1be00ae3d3473796f1adc7c30521e8da039",
+        "markdown": "69a812e06b6102aeaa1083d7f04bb242e77ca36c9caace46bbe8ab8662c994db"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "qa-strategy",
+          "title": "Test Strategy and Scope"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "quality-risks",
+          "title": "Quality Risks"
+        }
+      ],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-12",
+      "slug": "bdd-cases",
+      "title": "BDD Test Cases and Data",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Quality Engineer or Functional Analyst",
+      "reviewer": "Business Owner and independent QA",
+      "approver": "QA Lead",
+      "purpose": "Define observable behavior and trace each acceptance criterion to a test case and safe repeatable examples.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/Test Cases",
+      "requiredInputs": [
+        "Approved FRs and acceptance criteria",
+        "Test strategy and business rules",
+        "Contracts and deterministic data sets"
+      ],
+      "skillRefs": [
+        "testing/create-requirement-traceability",
+        "testing/prepare-test-data",
+        "qa/verify-acceptance-coverage"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-12-bdd-cases.docx",
+        "markdown": "markdown/quality/kente-tpl-12-bdd-cases.md"
+      },
+      "sha256": {
+        "word": "2666f9a34803c3a452a0662c2171977ee1bb6c6767076ed07d4691bdcd410688",
+        "markdown": "04e3fc1721bedf55f016246da617673a0f55349defd7c3453bdf5b9a6da9c4f9"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "coverage-matrix",
+          "title": "Requirement Coverage Matrix"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-scenarios",
+          "title": "Test Scenarios"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-cases",
+          "title": "Test Cases"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-data",
+          "title": "Test Data"
+        }
+      ],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-13",
+      "slug": "run-evidence",
+      "title": "Execution Evidence and Defect Retest Record",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Test executor",
+      "reviewer": "Independent evidence reviewer",
+      "approver": "QA Lead",
+      "purpose": "Record what actually ran, preserve run-specific evidence and connect failures to defects and verified retests.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance",
+        "api-contracts"
+      ],
+      "wikiPath": "/QA/Test Evidence",
+      "requiredInputs": [
+        "Versioned test cases and expected results",
+        "Approved environment and synthetic data",
+        "Run reports screenshots traces or API results"
+      ],
+      "skillRefs": [
+        "testing/execute-test-suite",
+        "testing/publish-test-evidence",
+        "qa/verify-test-evidence",
+        "qa/triage-defect"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-13-run-evidence.docx",
+        "markdown": "markdown/quality/kente-tpl-13-run-evidence.md"
+      },
+      "sha256": {
+        "word": "b14262aa0dd9bdaeda35d8db302ecc4b80f9ce9a9ff5de0d906fcd852a5fbef4",
+        "markdown": "142eba257d970a2ec9024ecee58c940a482f18f6b96cdb86547e2d166764a89a"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "api-evidence",
+          "title": "API Contract Test Evidence"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "defects-closure",
+          "title": "Defects, Retest, and Closure"
+        }
+      ],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-14",
+      "slug": "qa-signoff",
+      "title": "Independent QA Review and Signoff",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Independent QA reviewer",
+      "reviewer": "Business acceptance owner and domain leads",
+      "approver": "QA Lead and accountable business approver",
+      "purpose": "Reach a bounded independent quality decision using current coverage, execution evidence, defects and business acceptance.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/QA Review and Signoff",
+      "requiredInputs": [
+        "Approved requirements and test design",
+        "Current run evidence and defect register",
+        "UAT acceptance and residual risk evidence"
+      ],
+      "skillRefs": [
+        "qa/verify-test-evidence",
+        "qa/evaluate-quality-gate",
+        "qa/verify-release-slice-readiness"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-14-qa-signoff.docx",
+        "markdown": "markdown/quality/kente-tpl-14-qa-signoff.md"
+      },
+      "sha256": {
+        "word": "219b158f20201ee62754edcd62410ce9673f49b71ce56c24e4c70ea979c408fb",
+        "markdown": "d5805f10f2276ac71577fa9896f19756532a5da1ab20fd4cdc87fa8749fdab5e"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "uat-evidence",
+          "title": "UAT Evidence and Sign-off"
+        }
+      ],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-15",
+      "slug": "implementation-tdd",
+      "title": "Implementation and TDD Plan",
+      "stage": "execution",
+      "version": "1.0.0",
+      "owner": "Implementing engineer",
+      "reviewer": "Technical peer and test reviewer",
+      "approver": "Technical Lead",
+      "purpose": "Plan implementation and verification tasks from an approved design and testable Story without bypassing review gates.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Execution/Implementation Plan",
+      "requiredInputs": [
+        "Ready Story with FR AC and NFR links",
+        "Approved LLD ADR and contract revisions",
+        "Test strategy and authorized tools"
+      ],
+      "skillRefs": [
+        "backlog/derive-implementation-tasks",
+        "testing/author-unit-tests"
+      ],
+      "files": {
+        "word": "word/execution/kente-tpl-15-implementation-tdd.docx",
+        "markdown": "markdown/execution/kente-tpl-15-implementation-tdd.md"
+      },
+      "sha256": {
+        "word": "4bae7a26d65a2c8e8fed0c7b9a293467bf2417e708b53e8146e8b023151b4a80",
+        "markdown": "6a5a6ae838e5ec79ecef047eae0a98be724be302d8b0b7567e96d703790ac06b"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-16",
+      "slug": "conformance-handoff",
+      "title": "Implementation Conformance and Handoff",
+      "stage": "execution",
+      "version": "1.0.0",
+      "owner": "Implementing engineer",
+      "reviewer": "Architect and independent QA",
+      "approver": "Technical Lead",
+      "purpose": "Compare the implemented change with its approved specification and hand over verifiable execution evidence.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Execution/Conformance and Handoff",
+      "requiredInputs": [
+        "Implemented commit and build artifacts",
+        "Approved specification and design",
+        "Test results and review decisions"
+      ],
+      "skillRefs": [
+        "qa/verify-design-conformance",
+        "qa/verify-backlog-evidence-links"
+      ],
+      "files": {
+        "word": "word/execution/kente-tpl-16-conformance-handoff.docx",
+        "markdown": "markdown/execution/kente-tpl-16-conformance-handoff.md"
+      },
+      "sha256": {
+        "word": "93719f57f99c41cc6370dec04690bcccdc90e94e80fd8ff3170a170799a8d37b",
+        "markdown": "3615f3e0a46b2e19449dd2dbc0d0e443be6d3539d76012c5ce60e6533119d006"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-17",
+      "slug": "release-readiness",
+      "title": "Release Readiness and Residual Risk Decision",
+      "stage": "delivery",
+      "version": "1.0.0",
+      "owner": "Release owner",
+      "reviewer": "QA security architecture and operations leads",
+      "approver": "Authorized release authority",
+      "purpose": "Make a release-specific go or no-go decision from current scope, independent assurance and residual risk.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Delivery/Release Readiness",
+      "requiredInputs": [
+        "Release scope and immutable build",
+        "QA verdict and conformance evidence",
+        "Deployment rollback and support plans"
+      ],
+      "skillRefs": [
+        "qa/verify-release-slice-readiness",
+        "qa/verify-azure-deployment-readiness"
+      ],
+      "files": {
+        "word": "word/delivery/kente-tpl-17-release-readiness.docx",
+        "markdown": "markdown/delivery/kente-tpl-17-release-readiness.md"
+      },
+      "sha256": {
+        "word": "0cd58019cebd3f6cb492e792184406466a07ce23a4118c1cd639c4e32c0a39d0",
+        "markdown": "3d8841414668fbb269495997c519c9ced0ff9a2a06df9b782201eff3419b6f99"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-18",
+      "slug": "deployment-handover",
+      "title": "Deployment and Operational Handover",
+      "stage": "delivery",
+      "version": "1.0.0",
+      "owner": "Deployment or operations engineer",
+      "reviewer": "Service owner security and QA",
+      "approver": "Release authority and operations owner",
+      "purpose": "Provide an executable human-reviewed deployment procedure with observable verification and safe recovery.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Delivery/Deployment and Handover",
+      "requiredInputs": [
+        "Authorized release and build digest",
+        "Environment access and infrastructure design",
+        "Monitoring support and recovery procedures"
+      ],
+      "skillRefs": [
+        "qa/verify-azure-deployment-readiness",
+        "testing/provision-test-environment"
+      ],
+      "files": {
+        "word": "word/delivery/kente-tpl-18-deployment-handover.docx",
+        "markdown": "markdown/delivery/kente-tpl-18-deployment-handover.md"
+      },
+      "sha256": {
+        "word": "62029b9890525de0c297590d1e8a40fd6fa61c8eed97d1e4410b55900bf05c28",
+        "markdown": "d2e1189a271013d92b41734a19b29de4b79e336ae5ea0a1f1e6ce0b9a23a4ee5"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-19",
+      "slug": "incident-analysis",
+      "title": "Defect and Incident Analysis",
+      "stage": "feedback",
+      "version": "1.0.0",
+      "owner": "Incident or defect owner",
+      "reviewer": "Service owner and independent QA",
+      "approver": "Problem management owner",
+      "purpose": "Explain an observed failure, its impact and evidence, and convert corrective work into traceable improvements.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Feedback/Incident Analysis/{{incident_id}}",
+      "requiredInputs": [
+        "Incident or defect record and affected build",
+        "Redacted logs traces and user impact evidence",
+        "Relevant requirements tests and changes"
+      ],
+      "skillRefs": [
+        "qa/triage-defect",
+        "backlog/derive-defect-retest-work"
+      ],
+      "files": {
+        "word": "word/feedback/kente-tpl-19-incident-analysis.docx",
+        "markdown": "markdown/feedback/kente-tpl-19-incident-analysis.md"
+      },
+      "sha256": {
+        "word": "67e0aa052b511eb16c3c7e5cc9016ff4558791f4a929f08fa2a4a622b564e198",
+        "markdown": "b8dbbedb1940b4a576de6739311acf77520ea68d2a49cb6312e33cabbca6e8a1"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    },
+    {
+      "id": "KENTE-TPL-20",
+      "slug": "improvement-change",
+      "title": "Improvement and Change Request",
+      "stage": "feedback",
+      "version": "1.0.0",
+      "owner": "Change requester",
+      "reviewer": "Affected business architecture and QA owners",
+      "approver": "Accountable change authority",
+      "purpose": "Turn evidence-backed feedback into a controlled change to requirements, design, quality strategy or global standards.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Feedback/Improvement Requests/{{change_id}}",
+      "requiredInputs": [
+        "Observed gap and source evidence",
+        "Affected baseline versions and owners",
+        "Candidate improvement and success measure"
+      ],
+      "skillRefs": [
+        "shared/governed-proposal",
+        "qa/issue-skill-verification-attestation"
+      ],
+      "files": {
+        "word": "word/feedback/kente-tpl-20-improvement-change.docx",
+        "markdown": "markdown/feedback/kente-tpl-20-improvement-change.md"
+      },
+      "sha256": {
+        "word": "ad3076be5d1f66fd595c13a79817ed23b66963262171e33bd0e6158823fe2650",
+        "markdown": "8736164d6c6436bdc339bd1dde2a05c156f133a36c1cce1e8b34f6091bf9c732"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    }
+  ],
+  "examples": [
+    {
+      "id": "KENTE-EX-01",
+      "slug": "fictional-bundle-purchase",
+      "title": "Fictional Bundle Purchase Worked Example",
+      "stage": "cross-lifecycle",
+      "version": "1.0.0",
+      "owner": "Illustrative roles only",
+      "reviewer": "Not assigned",
+      "approver": "Not assigned",
+      "purpose": "Demonstrate consistent identifiers and evidence expectations across the lifecycle without claiming implementation, executed tests or approval.",
+      "scope": "illustrative",
+      "workspaceAvailability": "example",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": null,
+      "requiredInputs": [
+        "None: every business value, endpoint, ID and role below is fictional."
+      ],
+      "skillRefs": [],
+      "files": {
+        "word": "word/examples/kente-ex-01-fictional-bundle-purchase.docx",
+        "markdown": "markdown/examples/kente-ex-01-fictional-bundle-purchase.md"
+      },
+      "sha256": {
+        "word": "4a595eb93d27ec543f657b771ef437d6b60eb5a4efd181057322b7fad66f0acd",
+        "markdown": "5c1dd144a8bd338b8105e3c55afdcbe19b320eb7b7202a67f761228833f2eb19"
+      },
+      "sectionMappings": [],
+      "recommendedSections": []
+    }
+  ],
+  "references": [
+    {
+      "id": "tmf",
+      "title": "TM Forum Open Digital Architecture",
+      "url": "https://www.tmforum.org/oda/about-oda/"
+    },
+    {
+      "id": "apis",
+      "title": "TM Forum Open APIs",
+      "url": "https://engage.tmforum.org/oda/open-apis"
+    },
+    {
+      "id": "togaf",
+      "title": "The Open Group TOGAF Standard",
+      "url": "https://www.opengroup.org/togaf"
+    },
+    {
+      "id": "iiba",
+      "title": "IIBA business analysis resources",
+      "url": "https://www.iiba.org/career-resources/a-business-analysis-professionals-foundation-for-success/"
+    },
+    {
+      "id": "bdd",
+      "title": "Cucumber Gherkin reference",
+      "url": "https://cucumber.io/docs/gherkin/reference/"
+    },
+    {
+      "id": "ado",
+      "title": "Azure DevOps Wiki Markdown guidance",
+      "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+    },
+    {
+      "id": "openspec",
+      "title": "OpenSpec project and documentation",
+      "url": "https://github.com/Fission-AI/OpenSpec"
+    },
+    {
+      "id": "playwright",
+      "title": "Playwright Test documentation",
+      "url": "https://playwright.dev/docs/intro"
+    }
+  ]
+}

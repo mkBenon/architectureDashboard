@@ -54,6 +54,17 @@ export function defaultStageForRole(role: string) {
   return getRoleCapabilities(role).defaultStage;
 }
 
+export function hasDocumentCapability(role: string, stage: WorkbenchStageKey, documentId: string, capability: WorkbenchCapability) {
+  if (!hasStageCapability(role, stage, capability)) return false;
+  const id = documentId.split("::").slice(-1)[0];
+  if (role === "Admin") return true;
+  if (stage === "business" && (capability === "approve" || capability === "publish")) {
+    return id === "brs" ? role === "Business Lead" : role === "FA Lead";
+  }
+  if (stage === "business" && capability === "author" && role === "Business Owner") return id === "brs";
+  return true;
+}
+
 export function roleTaskLabel(role: string) {
   return getRoleCapabilities(role).label;
 }

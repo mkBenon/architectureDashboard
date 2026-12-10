@@ -1,0 +1,4562 @@
+{
+  "schemaVersion": 1,
+  "packId": "kente-v1",
+  "templates": [
+    {
+      "id": "KENTE-TPL-01",
+      "slug": "standards-baseline",
+      "title": "Standards Baseline and Governance",
+      "stage": "standards",
+      "version": "1.0.0",
+      "owner": "Standards Admin",
+      "reviewer": "Domain leads",
+      "approver": "Architecture Governance",
+      "purpose": "Define the shared rules, approved references, templates and review gates used across projects.",
+      "scope": "global",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "standards-os"
+      ],
+      "wikiPath": "/Standards/Standards Setup",
+      "requiredInputs": [
+        "Current governance policy and accountable owners",
+        "Approved framework editions and licensed catalogues",
+        "Existing template and skill versions"
+      ],
+      "skillRefs": [
+        "standards/bmad-standards-baseline",
+        "standards/standards-governance-review"
+      ],
+      "files": {
+        "word": "word/standards/kente-tpl-01-standards-baseline.docx",
+        "markdown": "markdown/standards/kente-tpl-01-standards-baseline.md"
+      },
+      "sha256": {
+        "word": "cae138ce5d3e38dc609d985e97e75782dd3e47319ca8375373666b0377c102c1",
+        "markdown": "eea5a8b1240edb375694282abf438b261dbe656d35bea1966021a55ea5fad68e"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "standards-os",
+          "sectionId": "standards-library",
+          "title": "Standards Library"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "templates",
+          "title": "Document Templates"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "patterns",
+          "title": "Reusable Patterns"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "gates",
+          "title": "Governance Gates"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "rules",
+          "title": "Quality Rules"
+        },
+        {
+          "documentId": "standards-os",
+          "sectionId": "views",
+          "title": "Architecture Views"
+        }
+      ],
+      "recommendedSections": [
+        "Agent and skill governance",
+        "Baseline change and exceptions"
+      ],
+      "category": "templates",
+      "authoringGuidance": [
+        "This baseline is global. Record its version in consuming project documents; do not make project-specific copies authoritative.",
+        "Separate mandatory rules from advisory guidance. Every exception needs scope, owner, evidence, expiry and approval.",
+        "Use the existing policy editor for enforceable rules. An uploaded file does not activate backend gates or change agent permissions."
+      ],
+      "contentSections": [
+        {
+          "title": "Standards Library",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Reference and edition",
+                "Authority and access",
+                "Owner and verification"
+              ],
+              "rows": [
+                [
+                  "{{reference_edition}}",
+                  "{{reference_url_access}}",
+                  "{{owner_verified_at}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "standards-library",
+          "recommended": false
+        },
+        {
+          "title": "Document Templates",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Template ID and version",
+                "Artifact and owner",
+                "Review and effective date"
+              ],
+              "rows": [
+                [
+                  "{{template_version}}",
+                  "{{artifact_owner}}",
+                  "{{approval_effective_date}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "templates",
+          "recommended": false
+        },
+        {
+          "title": "Reusable Patterns",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Pattern and version",
+                "Applicability",
+                "Constraints and owner"
+              ],
+              "rows": [
+                [
+                  "{{pattern_version}}",
+                  "{{pattern_applicability}}",
+                  "{{constraints_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "patterns",
+          "recommended": false
+        },
+        {
+          "title": "Governance Gates",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Gate and approver",
+                "Required evidence",
+                "Blockers and escalation"
+              ],
+              "rows": [
+                [
+                  "{{gate_approver}}",
+                  "{{required_evidence}}",
+                  "{{blockers_escalation}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "gates",
+          "recommended": false
+        },
+        {
+          "title": "Quality Rules",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Rule and severity",
+                "Applicability",
+                "Validation and exception"
+              ],
+              "rows": [
+                [
+                  "{{rule_severity}}",
+                  "{{rule_applicability}}",
+                  "{{validation_exception}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "rules",
+          "recommended": false
+        },
+        {
+          "title": "Architecture Views",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "View",
+                "Required states",
+                "Owner and evidence"
+              ],
+              "rows": [
+                [
+                  "{{architecture_view}}",
+                  "{{required_states}}",
+                  "{{view_owner_evidence}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "views",
+          "recommended": false
+        },
+        {
+          "title": "Agent and skill governance",
+          "fields": [
+            {
+              "label": "Approved skill and agent versions",
+              "value": "{{approved_skill_versions}}"
+            },
+            {
+              "label": "Allowed tools and approval policy",
+              "value": "{{tool_approval_policy}}"
+            },
+            {
+              "label": "Trace redaction and retention",
+              "value": "{{trace_redaction_retention}}"
+            },
+            {
+              "label": "Evaluation and attestation evidence",
+              "value": "{{skill_eval_attestation}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        },
+        {
+          "title": "Baseline change and exceptions",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Change or exception",
+                "Impact and validity",
+                "Decision evidence"
+              ],
+              "rows": [
+                [
+                  "{{change_exception}}",
+                  "{{impact_expiry}}",
+                  "{{decision_evidence}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        }
+      ],
+      "completionChecks": [
+        "Mandatory rules have owners, evidence and approvers.",
+        "All eight architecture views have an explicit applicability decision.",
+        "Skills record agent, skill, tool, model and policy versions in redacted execution evidence.",
+        "A baseline change identifies affected projects and requires explicit adoption review."
+      ],
+      "references": [
+        {
+          "title": "TM Forum Open Digital Architecture",
+          "url": "https://www.tmforum.org/oda/about-oda/"
+        },
+        {
+          "title": "The Open Group TOGAF Standard",
+          "url": "https://www.opengroup.org/togaf"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-02",
+      "slug": "solution-pattern",
+      "title": "Reusable Solution Pattern",
+      "stage": "standards",
+      "version": "1.0.0",
+      "owner": "Pattern owner",
+      "reviewer": "Architecture and security reviewers",
+      "approver": "Architecture Governance",
+      "purpose": "Capture a reusable solution decision with applicability, constraints and verifiable implementation guidance.",
+      "scope": "global",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "standards-os"
+      ],
+      "wikiPath": "/Standards/Patterns/{{pattern_id}}",
+      "requiredInputs": [
+        "Problem and known uses",
+        "Relevant architecture principles and NFRs",
+        "Design and verification evidence"
+      ],
+      "skillRefs": [
+        "standards/standards-governance-review"
+      ],
+      "files": {
+        "word": "word/standards/kente-tpl-02-solution-pattern.docx",
+        "markdown": "markdown/standards/kente-tpl-02-solution-pattern.md"
+      },
+      "sha256": {
+        "word": "3a19a2687c5319ae6d748ff0f41e534c031bec91b9afd2b4bc131bc48112a0b5",
+        "markdown": "b40ba88ba2184090f194119f624dec832fb66cf72d2f68968f7f6486cd1af6d0"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "standards-os",
+          "sectionId": "patterns",
+          "title": "Reusable Patterns"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "patterns",
+      "authoringGuidance": [
+        "A pattern is reusable guidance, not approval of every implementation. Projects must record fit, deviations and linked ADRs.",
+        "Keep example endpoints, credentials and deployment identifiers synthetic. Never embed production secrets."
+      ],
+      "contentSections": [
+        {
+          "title": "Pattern identity and context",
+          "fields": [
+            {
+              "label": "Pattern ID and version",
+              "value": "{{pattern_version}}"
+            },
+            {
+              "label": "Problem and forces",
+              "value": "{{problem_forces}}"
+            },
+            {
+              "label": "Applicable contexts and exclusions",
+              "value": "{{applicability_exclusions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Solution structure",
+          "fields": [
+            {
+              "label": "Components and responsibilities",
+              "value": "{{components}}"
+            },
+            {
+              "label": "Interaction and data flow",
+              "value": "{{flow}}"
+            },
+            {
+              "label": "Diagram source and approved render link",
+              "value": "{{diagram_source_render}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Constraints and tradeoffs",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Concern",
+                "Decision and consequence",
+                "Required control"
+              ],
+              "rows": [
+                [
+                  "{{concern}}",
+                  "{{decision_consequence}}",
+                  "{{control}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Security and operations",
+          "fields": [
+            {
+              "label": "Identity and data protection",
+              "value": "{{security_controls}}"
+            },
+            {
+              "label": "Failure recovery and observability",
+              "value": "{{recovery_observability}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Adoption and verification",
+          "fields": [
+            {
+              "label": "Project fit and variation checks",
+              "value": "{{fit_variation_checks}}"
+            },
+            {
+              "label": "Tests and semantic success criteria",
+              "value": "{{verification_criteria}}"
+            },
+            {
+              "label": "Reference implementations and known limitations",
+              "value": "{{references_limitations}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Ownership and retirement",
+          "fields": [
+            {
+              "label": "Review date and change owner",
+              "value": "{{review_owner}}"
+            },
+            {
+              "label": "Compatibility and retirement plan",
+              "value": "{{retirement_plan}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Applicability and non-applicability are explicit.",
+        "Security, resilience and operational constraints are testable.",
+        "Projects can trace adoption to an ADR and the exact pattern version."
+      ],
+      "references": [
+        {
+          "title": "The Open Group TOGAF Standard",
+          "url": "https://www.opengroup.org/togaf"
+        },
+        {
+          "title": "TM Forum Open Digital Architecture",
+          "url": "https://www.tmforum.org/oda/about-oda/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-03",
+      "slug": "brs",
+      "title": "Business Requirements Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Business Owner or Functional Analyst",
+      "reviewer": "Business stakeholders",
+      "approver": "Business Lead",
+      "purpose": "Establish the business problem, measurable outcomes and agreed scope before functional elaboration.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "brs"
+      ],
+      "wikiPath": "/Business/BRS",
+      "requiredInputs": [
+        "Initiative brief and stakeholders",
+        "Current process and baseline measures",
+        "Applicable global standards"
+      ],
+      "skillRefs": [
+        "business/bmad-product-brief-elicitation",
+        "business/requirements-analysis"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-03-brs.docx",
+        "markdown": "markdown/business/kente-tpl-03-brs.md"
+      },
+      "sha256": {
+        "word": "59e4e221d010e1783353b8184e604e1f1986afb0c6d06dc4ba02bca3abd75b6a",
+        "markdown": "5fbd85f02596ad65ebad750f50b4eb9f8b2fb3f63a04e0391b6b204d74f5a199"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "brs",
+          "sectionId": "exec-summary",
+          "title": "Executive Summary"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "problem",
+          "title": "Business Problem / Opportunity"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "objectives",
+          "title": "Business Objectives"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "scope",
+          "title": "Scope and Out of Scope"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "stakeholders",
+          "title": "Stakeholders"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "asis-process",
+          "title": "Current Business Process / As-Is"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "target-process",
+          "title": "Target Business Process"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "requirements",
+          "title": "Business Requirements"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "etom",
+          "title": "eTOM Process Mapping"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "business-rules",
+          "title": "Business Rules"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "risks",
+          "title": "Risks and Dependencies"
+        },
+        {
+          "documentId": "brs",
+          "sectionId": "approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "Assumptions",
+        "Success Measures"
+      ],
+      "category": "templates",
+      "authoringGuidance": [
+        "Write business outcomes without prescribing implementation. Keep assumptions distinguishable from confirmed facts.",
+        "Use BR IDs for business requirements. eTOM classifications are suggestions until a human confirms the catalogue edition and mapping.",
+        "Assumptions and success measures are recommended additions to the existing outline; they are not new application sections."
+      ],
+      "contentSections": [
+        {
+          "title": "Executive Summary",
+          "fields": [
+            {
+              "label": "Problem and intended business outcome",
+              "value": "{{business_summary}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "exec-summary",
+          "recommended": false
+        },
+        {
+          "title": "Business Problem / Opportunity",
+          "fields": [
+            {
+              "label": "Evidence of the current problem",
+              "value": "{{problem_evidence}}"
+            },
+            {
+              "label": "Opportunity and affected users",
+              "value": "{{opportunity_users}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "problem",
+          "recommended": false
+        },
+        {
+          "title": "Business Objectives",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Objective",
+                "Baseline and target",
+                "Measure and accountable owner"
+              ],
+              "rows": [
+                [
+                  "{{objective}}",
+                  "{{baseline_target}}",
+                  "{{measure_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "objectives",
+          "recommended": false
+        },
+        {
+          "title": "Scope and Out of Scope",
+          "fields": [
+            {
+              "label": "Included capabilities and channels",
+              "value": "{{scope_in}}"
+            },
+            {
+              "label": "Excluded capabilities and boundaries",
+              "value": "{{scope_out}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "scope",
+          "recommended": false
+        },
+        {
+          "title": "Stakeholders",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Stakeholder and role",
+                "Need and responsibility",
+                "Decision authority"
+              ],
+              "rows": [
+                [
+                  "{{stakeholder_role}}",
+                  "{{need_responsibility}}",
+                  "{{decision_authority}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "stakeholders",
+          "recommended": false
+        },
+        {
+          "title": "Current Business Process / As-Is",
+          "fields": [
+            {
+              "label": "Process, pain points and evidence",
+              "value": "{{as_is_process}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "asis-process",
+          "recommended": false
+        },
+        {
+          "title": "Target Business Process",
+          "fields": [
+            {
+              "label": "Intended process and business controls",
+              "value": "{{target_process}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "target-process",
+          "recommended": false
+        },
+        {
+          "title": "Business Requirements",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "BR ID and statement",
+                "Outcome and priority",
+                "Owner and source"
+              ],
+              "rows": [
+                [
+                  "{{br_statement}}",
+                  "{{outcome_priority}}",
+                  "{{owner_source}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "requirements",
+          "recommended": false
+        },
+        {
+          "title": "eTOM Process Mapping",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "BR and process area",
+                "Catalogue edition and rationale",
+                "Reviewer and decision"
+              ],
+              "rows": [
+                [
+                  "{{br_etom}}",
+                  "{{edition_rationale}}",
+                  "{{mapping_review}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "etom",
+          "recommended": false
+        },
+        {
+          "title": "Business Rules",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Rule ID and rule",
+                "Authority and applicability",
+                "Impacted BRs"
+              ],
+              "rows": [
+                [
+                  "{{rule_statement}}",
+                  "{{authority_applicability}}",
+                  "{{rule_br_links}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "business-rules",
+          "recommended": false
+        },
+        {
+          "title": "Risks and Dependencies",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Risk or dependency",
+                "Impact and owner",
+                "Mitigation and due date"
+              ],
+              "rows": [
+                [
+                  "{{risk_dependency}}",
+                  "{{impact_owner}}",
+                  "{{mitigation_due}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "risks",
+          "recommended": false
+        },
+        {
+          "title": "Approval Section",
+          "fields": [
+            {
+              "label": "Business decision and reviewed revision",
+              "value": "{{business_decision_revision}}"
+            },
+            {
+              "label": "Conditions and unresolved items",
+              "value": "{{business_conditions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "approval",
+          "recommended": false
+        },
+        {
+          "title": "Assumptions",
+          "fields": [
+            {
+              "label": "Assumption and validation owner or date",
+              "value": "{{assumptions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        },
+        {
+          "title": "Success Measures",
+          "fields": [
+            {
+              "label": "Measurement period and evidence source",
+              "value": "{{success_measures}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        }
+      ],
+      "completionChecks": [
+        "Problem, scope and measurable outcomes agree.",
+        "Each BR has a stable ID, owner and evidence source.",
+        "eTOM mapping is human reviewed; unconfirmed catalogue codes are not invented.",
+        "Business risks and acceptance of the exact revision are recorded."
+      ],
+      "references": [
+        {
+          "title": "IIBA business analysis resources",
+          "url": "https://www.iiba.org/career-resources/a-business-analysis-professionals-foundation-for-success/"
+        },
+        {
+          "title": "TM Forum Open Digital Architecture",
+          "url": "https://www.tmforum.org/oda/about-oda/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-04",
+      "slug": "frs",
+      "title": "Functional Requirements Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst",
+      "reviewer": "Business Owner and technical reviewers",
+      "approver": "FA Lead",
+      "purpose": "Turn approved business intent into testable behavior, information needs and integration obligations.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "frs"
+      ],
+      "wikiPath": "/Business/FRS",
+      "requiredInputs": [
+        "Approved BRs and source BRS revision",
+        "Journeys and business rules",
+        "API contracts, NFRs and mapping references"
+      ],
+      "skillRefs": [
+        "business/bmad-prd-functional-requirements",
+        "business/openspec-functional-delta"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-04-frs.docx",
+        "markdown": "markdown/business/kente-tpl-04-frs.md"
+      },
+      "sha256": {
+        "word": "025a1bdc39eb02b84cc520da560b043a2e7db7f09250d09ab52f47d8fd320cd8",
+        "markdown": "c2c54a3aa8a586cf041057236197607876d870d31611cbba601ae6dc744dff31"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "frs",
+          "sectionId": "overview",
+          "title": "Functional Overview"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "actors",
+          "title": "Actors and Personas"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "journeys",
+          "title": "User Journeys"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "use-cases",
+          "title": "Use Cases"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "functional-reqs",
+          "title": "Functional Requirements"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "nfrs",
+          "title": "Non-Functional Requirement References"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "sid",
+          "title": "Data / Information Requirements Using SID"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "integration",
+          "title": "Integration Requirements"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "acceptance",
+          "title": "Acceptance Criteria"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "matrix",
+          "title": "Traceability Matrix"
+        },
+        {
+          "documentId": "frs",
+          "sectionId": "frs-approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "eTOM alignment"
+      ],
+      "category": "templates",
+      "authoringGuidance": [
+        "Link each FR to a BR and each behavior to an acceptance criterion. Describe observable outcomes, not assistant offers or alternatives.",
+        "Use Given/When/Then for behavioral criteria. Keep pure constraints measurable without forcing them into BDD.",
+        "Source changes require impact review of downstream architecture, stories and QA cases."
+      ],
+      "contentSections": [
+        {
+          "title": "Functional Overview",
+          "fields": [
+            {
+              "label": "Capabilities and source BRs",
+              "value": "{{functional_overview}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "overview",
+          "recommended": false
+        },
+        {
+          "title": "Actors and Personas",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Actor",
+                "Goals and permissions",
+                "Constraints"
+              ],
+              "rows": [
+                [
+                  "{{actor}}",
+                  "{{goals_permissions}}",
+                  "{{actor_constraints}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "actors",
+          "recommended": false
+        },
+        {
+          "title": "User Journeys",
+          "fields": [
+            {
+              "label": "Trigger and successful journey",
+              "value": "{{journey_success}}"
+            },
+            {
+              "label": "Alternate and failure paths",
+              "value": "{{journey_exceptions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "journeys",
+          "recommended": false
+        },
+        {
+          "title": "Use Cases",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Use case and BR links",
+                "Preconditions and steps",
+                "Postconditions and exceptions"
+              ],
+              "rows": [
+                [
+                  "{{use_case_br}}",
+                  "{{preconditions_steps}}",
+                  "{{outcomes_exceptions}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "use-cases",
+          "recommended": false
+        },
+        {
+          "title": "Functional Requirements",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "FR and source BR",
+                "Observable behavior",
+                "Owner and priority"
+              ],
+              "rows": [
+                [
+                  "{{fr_br}}",
+                  "{{fr_behavior}}",
+                  "{{fr_owner_priority}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "functional-reqs",
+          "recommended": false
+        },
+        {
+          "title": "Non-Functional Requirement References",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "NFR and category",
+                "Threshold and conditions",
+                "Verification and owner"
+              ],
+              "rows": [
+                [
+                  "{{nfr_category}}",
+                  "{{threshold_conditions}}",
+                  "{{nfr_test_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "nfrs",
+          "recommended": false
+        },
+        {
+          "title": "Data / Information Requirements Using SID",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Entity and SID reference",
+                "Owner and lifecycle",
+                "Privacy and validation"
+              ],
+              "rows": [
+                [
+                  "{{entity_sid}}",
+                  "{{data_owner_lifecycle}}",
+                  "{{privacy_validation}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "sid",
+          "recommended": false
+        },
+        {
+          "title": "Integration Requirements",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "FR and contract ID",
+                "Operation and failure behavior",
+                "Evidence and parity status"
+              ],
+              "rows": [
+                [
+                  "{{fr_contract}}",
+                  "{{operation_failure}}",
+                  "{{contract_evidence_parity}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "integration",
+          "recommended": false
+        },
+        {
+          "title": "Acceptance Criteria",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "AC ID and linked FR",
+                "Given and When",
+                "Then and measurable outcome"
+              ],
+              "rows": [
+                [
+                  "{{ac_fr}}",
+                  "{{given_when}}",
+                  "{{then_outcome}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "acceptance",
+          "recommended": false
+        },
+        {
+          "title": "Traceability Matrix",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "BR to FR to AC",
+                "eTOM SID and architecture",
+                "API QA and ADO links"
+              ],
+              "rows": [
+                [
+                  "{{br_fr_ac}}",
+                  "{{mappings_architecture}}",
+                  "{{api_qa_ado}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "matrix",
+          "recommended": false
+        },
+        {
+          "title": "Approval Section",
+          "fields": [
+            {
+              "label": "Reviewed revision and decision",
+              "value": "{{frs_decision_revision}}"
+            },
+            {
+              "label": "Conditions and evidence",
+              "value": "{{frs_conditions_evidence}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "frs-approval",
+          "recommended": false
+        },
+        {
+          "title": "eTOM alignment",
+          "fields": [
+            {
+              "label": "FR process mappings and human decisions",
+              "value": "{{fr_etom_mapping}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        }
+      ],
+      "completionChecks": [
+        "FRs trace to approved BRs and have testable acceptance criteria.",
+        "NFRs identify thresholds, workload, environment and verification.",
+        "SID and eTOM mappings identify their catalogue edition and reviewer.",
+        "Contract variance has explicit evidence-backed business acceptance.",
+        "QA design coverage is reviewed where global policy requires it."
+      ],
+      "references": [
+        {
+          "title": "IIBA business analysis resources",
+          "url": "https://www.iiba.org/career-resources/a-business-analysis-professionals-foundation-for-success/"
+        },
+        {
+          "title": "TM Forum Open Digital Architecture",
+          "url": "https://www.tmforum.org/oda/about-oda/"
+        },
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-05",
+      "slug": "api-contract",
+      "title": "API Contract and Test Fixture Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst",
+      "reviewer": "API owner and QA",
+      "approver": "FA Lead with Business Lead for risk acceptance",
+      "purpose": "Define environment-compatible API behavior and repeatable fixture-based tests tied to acceptance criteria.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "api-contracts",
+        "frs"
+      ],
+      "wikiPath": "/Business/API Contracts",
+      "requiredInputs": [
+        "Linked FRs and acceptance criteria",
+        "Preprod and prod OpenAPI documents",
+        "Approved environment endpoints and synthetic fixtures"
+      ],
+      "skillRefs": [
+        "testing/author-contract-tests",
+        "qa/verify-api-event-contracts"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-05-api-contract.docx",
+        "markdown": "markdown/business/kente-tpl-05-api-contract.md"
+      },
+      "sha256": {
+        "word": "ed39247e261cd1047e35b4220c2a3b4c6c9f178e9135428fe3b43f60b30a948c",
+        "markdown": "50ed5357c399e49f673d96472854606784c77b143b1044c1e3b9c3b302d5352c"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-contract-library",
+          "title": "API Contract Library"
+        },
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-test-data",
+          "title": "JSON Test Data"
+        },
+        {
+          "documentId": "api-contracts",
+          "sectionId": "api-risk-gate",
+          "title": "Contract Risk Gate"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "200 and 201 are distinct. Enable only outcomes supported by the operation; justify non-applicable defaults.",
+        "Only base server URLs may differ. Review schema, operation, parameter and response differences.",
+        "Use secret references and approved targets. Production execution needs explicit consent.",
+        "Replace the illustrative fixture data and assertions before execution."
+      ],
+      "contentSections": [
+        {
+          "title": "API Contract Library",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Contract FR AC and use case",
+                "Method path and owner",
+                "OpenAPI revisions"
+              ],
+              "rows": [
+                [
+                  "{{contract_fr_ac}}",
+                  "{{method_path_owner}}",
+                  "{{openapi_revisions}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "api-contract-library",
+          "recommended": false
+        },
+        {
+          "title": "Environment requests",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Environment",
+                "Approved base URL",
+                "Curl with secret references"
+              ],
+              "rows": [
+                [
+                  "{{environment}}",
+                  "{{base_url}}",
+                  "{{curl_reference}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "JSON Test Data",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Case and applicability",
+                "Fixture and expected status",
+                "Response assertions"
+              ],
+              "rows": [
+                [
+                  "{{case_applicability}}",
+                  "{{fixture_status}}",
+                  "{{response_assertions}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": {
+            "language": "json",
+            "text": "{\"headers\": {\"X-Correlation-Id\": \"synthetic-case-001\"},\n \"query\": {\"scenario\": \"200\"}, \"body\": {\"productOfferingId\": \"SYNTHETIC-OFFER\"},\n \"expectedStatus\": 200,\n \"assertions\": {\"responseContains\": [\"eligible\"]}}"
+          },
+          "sectionId": "api-test-data",
+          "recommended": false
+        },
+        {
+          "title": "Default outcome coverage",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Status",
+                "Behavior",
+                "Applicability decision"
+              ],
+              "rows": [
+                [
+                  "200",
+                  "Successful existing-resource response",
+                  "{{case_200_applicability}}"
+                ],
+                [
+                  "201",
+                  "Resource created",
+                  "{{case_201_applicability}}"
+                ],
+                [
+                  "400",
+                  "Invalid or disallowed input",
+                  "{{case_400_applicability}}"
+                ],
+                [
+                  "401",
+                  "Missing or invalid authentication",
+                  "{{case_401_applicability}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Contract Risk Gate",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Difference and impact",
+                "Evidence and rationale",
+                "Approver date and expiry"
+              ],
+              "rows": [
+                [
+                  "{{variance_impact}}",
+                  "{{risk_evidence_rationale}}",
+                  "{{risk_approver_date_expiry}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "api-risk-gate",
+          "recommended": false
+        },
+        {
+          "title": "Execution record",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Run environment and revision",
+                "Expected actual and assertions",
+                "Evidence and linked QA case"
+              ],
+              "rows": [
+                [
+                  "{{run_env_revision}}",
+                  "{{expected_actual_assertions}}",
+                  "{{evidence_qa_case}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Both contracts and curls are versioned and linked to FR/AC IDs.",
+        "Enabled fixtures assert status and response content using safe test data.",
+        "Uploading evidence is not risk acceptance; a named authorized decision is required.",
+        "Run results identify tested revision, environment and failed assertions."
+      ],
+      "references": [
+        {
+          "title": "TM Forum Open APIs",
+          "url": "https://engage.tmforum.org/oda/open-apis"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-06",
+      "slug": "backlog",
+      "title": "Epic Feature Story and Task Specification",
+      "stage": "business",
+      "version": "1.0.0",
+      "owner": "Functional Analyst or delivery planner",
+      "reviewer": "Architect and QA",
+      "approver": "Product owner and accountable domain lead",
+      "purpose": "Derive deliverable work from approved requirements and architecture without losing testability or source lineage.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "brs",
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Traceability/Matrix",
+      "requiredInputs": [
+        "Approved BRS and FRS revisions",
+        "Architecture decisions and NFRs",
+        "Existing ADO backlog and release scope"
+      ],
+      "skillRefs": [
+        "backlog/derive-initiative-epic",
+        "backlog/derive-capability-features",
+        "backlog/slice-user-stories",
+        "backlog/derive-implementation-tasks",
+        "backlog/derive-test-work-items"
+      ],
+      "files": {
+        "word": "word/business/kente-tpl-06-backlog.docx",
+        "markdown": "markdown/business/kente-tpl-06-backlog.md"
+      },
+      "sha256": {
+        "word": "94c6ab5cd4e0b345ba831255b8066afc5a98db19b3920260a800fa76a9e846a0",
+        "markdown": "a4e783ecb85a8bfd705d6ef4d825e3e69730739398aedd1fdf2841d2a244ca68"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Use Epic > Feature > User Story > Task for the Agile process. Preserve existing remote IDs when updating work.",
+        "Architecture enablers, integration work and testing tasks need explicit source requirements or decisions.",
+        "A draft backlog plan is not authorization to create ADO work items. Review scope, duplicates and hierarchy before publishing."
+      ],
+      "contentSections": [
+        {
+          "title": "Initiative Epic",
+          "fields": [
+            {
+              "label": "Epic ID title and outcome",
+              "value": "{{epic_outcome}}"
+            },
+            {
+              "label": "Value measures and release boundaries",
+              "value": "{{epic_measures_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Capability Features",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Feature and Epic",
+                "Capability and benefit",
+                "BR HLA and owner"
+              ],
+              "rows": [
+                [
+                  "{{feature_epic}}",
+                  "{{capability_benefit}}",
+                  "{{br_hla_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Testable User Stories",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Story Feature and persona",
+                "Behavior and value",
+                "FR AC and readiness"
+              ],
+              "rows": [
+                [
+                  "{{story_feature_persona}}",
+                  "{{behavior_value}}",
+                  "{{fr_ac_readiness}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Implementation and test Tasks",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Task and Story",
+                "Output and owner",
+                "Verification and dependencies"
+              ],
+              "rows": [
+                [
+                  "{{task_story}}",
+                  "{{output_owner}}",
+                  "{{verification_dependencies}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Architecture and quality work",
+          "fields": [
+            {
+              "label": "ADR NFR and integration enablers",
+              "value": "{{enablers}}"
+            },
+            {
+              "label": "Automation accessibility security and performance tasks",
+              "value": "{{quality_tasks}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Sequencing and definition of done",
+          "fields": [
+            {
+              "label": "Dependencies and delivery slices",
+              "value": "{{sequence_slices}}"
+            },
+            {
+              "label": "Acceptance tests review and evidence required",
+              "value": "{{definition_of_done}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "ADO reconciliation",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Local ID and remote ID",
+                "Type parent and tags",
+                "Source Wiki URL and action"
+              ],
+              "rows": [
+                [
+                  "{{local_remote_ids}}",
+                  "{{type_parent_tags}}",
+                  "{{wiki_planned_action}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Each Story traces to FR/AC IDs and has observable completion criteria.",
+        "Each Feature belongs to an Epic; each Task belongs to a Story.",
+        "NFR and test work is owned and estimated without fabricated commitments.",
+        "Existing ADO items are reconciled before a human approves publication."
+      ],
+      "references": [
+        {
+          "title": "IIBA business analysis resources",
+          "url": "https://www.iiba.org/career-resources/a-business-analysis-professionals-foundation-for-success/"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-07",
+      "slug": "hla",
+      "title": "High Level Architecture Pack",
+      "stage": "hla",
+      "version": "1.0.0",
+      "owner": "Architect",
+      "reviewer": "Domain architects and QA",
+      "approver": "Architecture Lead",
+      "purpose": "Describe the architecture needed to realize approved requirements, including migration states and decision evidence.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "hla-pack"
+      ],
+      "wikiPath": "/Architecture/HLA",
+      "requiredInputs": [
+        "Approved BR FR AC and NFR revisions",
+        "Current system and integration inventory",
+        "Global principles patterns and risk constraints"
+      ],
+      "skillRefs": [
+        "hla/bmad-architecture-design",
+        "hla/architecture-impact-review"
+      ],
+      "files": {
+        "word": "word/hla/kente-tpl-07-hla.docx",
+        "markdown": "markdown/hla/kente-tpl-07-hla.md"
+      },
+      "sha256": {
+        "word": "ca5da659b1e63cce3697fe72fb78e1aad22636fc460374cb71350c7e7a990406",
+        "markdown": "4cbd2eb0c4bc436220a1c86d0574505dfec8ce38ea24133892894654f8db89bd"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "hla-pack",
+          "sectionId": "context",
+          "title": "Architecture Context"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "drivers",
+          "title": "Business Drivers"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "architecture-scope",
+          "title": "Scope"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "principles",
+          "title": "Architecture Principles"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "req-trace",
+          "title": "Requirements Traceability"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "asis",
+          "title": "As-Is Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "transition",
+          "title": "Transition Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "target",
+          "title": "Target Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "business-view",
+          "title": "Business Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "information-view",
+          "title": "Information Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "application-view",
+          "title": "Application and Integration Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "technology-view",
+          "title": "Technology and Deployment Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "security-technology",
+          "title": "Security and Technology Notes"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "operations-view",
+          "title": "Operations Architecture"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "raids",
+          "title": "Risks, Assumptions, Issues, Dependencies"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "adrs",
+          "title": "Architecture Decisions / ADRs"
+        },
+        {
+          "documentId": "hla-pack",
+          "sectionId": "hla-approval",
+          "title": "Approval Section"
+        }
+      ],
+      "recommendedSections": [
+        "View state coverage register"
+      ],
+      "category": "templates",
+      "authoringGuidance": [
+        "For every applicable view capture baseline, transition and target with linked requirement IDs. Record a rationale for non-applicable views.",
+        "The application groups Application/Integration, Technology/Deployment and Security notes. Preserve those headings while recording all eight views.",
+        "Keep Mermaid or PlantUML source with captions and alt text. PlantUML publication needs an approved renderer; never send sensitive source to a public service."
+      ],
+      "contentSections": [
+        {
+          "title": "Architecture Context",
+          "fields": [
+            {
+              "label": "Problem boundaries systems and external actors",
+              "value": "{{architecture_context}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "context",
+          "recommended": false
+        },
+        {
+          "title": "Business Drivers",
+          "fields": [
+            {
+              "label": "Measurable drivers and linked BRs",
+              "value": "{{business_drivers}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "drivers",
+          "recommended": false
+        },
+        {
+          "title": "Scope",
+          "fields": [
+            {
+              "label": "Architecture boundaries and exclusions",
+              "value": "{{architecture_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "architecture-scope",
+          "recommended": false
+        },
+        {
+          "title": "Architecture Principles",
+          "fields": [
+            {
+              "label": "Principles and adopted pattern versions",
+              "value": "{{architecture_principles}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "principles",
+          "recommended": false
+        },
+        {
+          "title": "Requirements Traceability",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "BR FR AC and NFR",
+                "Impacted views and ADRs",
+                "Stories tests and evidence"
+              ],
+              "rows": [
+                [
+                  "{{source_requirements}}",
+                  "{{views_adrs}}",
+                  "{{stories_tests_evidence}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "req-trace",
+          "recommended": false
+        },
+        {
+          "title": "As-Is Architecture",
+          "fields": [
+            {
+              "label": "Current landscape and constraints",
+              "value": "{{baseline_landscape}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "asis",
+          "recommended": false
+        },
+        {
+          "title": "Transition Architecture",
+          "fields": [
+            {
+              "label": "Migration increments coexistence and rollback",
+              "value": "{{transition_architecture}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "transition",
+          "recommended": false
+        },
+        {
+          "title": "Target Architecture",
+          "fields": [
+            {
+              "label": "Intended end state and success criteria",
+              "value": "{{target_architecture}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "target",
+          "recommended": false
+        },
+        {
+          "title": "Business Architecture",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "State and requirement links",
+                "Capabilities processes and actors",
+                "eTOM mapping and review"
+              ],
+              "rows": [
+                [
+                  "{{business_state_links}}",
+                  "{{capabilities_processes}}",
+                  "{{etom_review}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "business-view",
+          "recommended": false
+        },
+        {
+          "title": "Information Architecture",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "State and requirement links",
+                "SID entities flows and owners",
+                "Lifecycle and privacy"
+              ],
+              "rows": [
+                [
+                  "{{information_state_links}}",
+                  "{{sid_flows_owners}}",
+                  "{{lifecycle_privacy}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "information-view",
+          "recommended": false
+        },
+        {
+          "title": "Application and Integration Architecture",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "View state and FR links",
+                "Services APIs events and owners",
+                "Compatibility and failure handling"
+              ],
+              "rows": [
+                [
+                  "{{app_integration_state}}",
+                  "{{services_apis_events}}",
+                  "{{compatibility_failure}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "application-view",
+          "recommended": false
+        },
+        {
+          "title": "Technology and Deployment Architecture",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "View state and NFR links",
+                "Compute data network and topology",
+                "Capacity recovery and environments"
+              ],
+              "rows": [
+                [
+                  "{{tech_deploy_state}}",
+                  "{{runtime_topology}}",
+                  "{{capacity_recovery_env}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "technology-view",
+          "recommended": false
+        },
+        {
+          "title": "Security and Technology Notes",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Security state and source",
+                "Trust identity and threats",
+                "Controls evidence and residual risk"
+              ],
+              "rows": [
+                [
+                  "{{security_state_links}}",
+                  "{{identity_threats}}",
+                  "{{controls_risk}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "security-technology",
+          "recommended": false
+        },
+        {
+          "title": "Operations Architecture",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "State and SLO links",
+                "Monitoring support and ownership",
+                "Incident recovery and evidence"
+              ],
+              "rows": [
+                [
+                  "{{operations_state_links}}",
+                  "{{support_observability}}",
+                  "{{incident_recovery}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "operations-view",
+          "recommended": false
+        },
+        {
+          "title": "Risks, Assumptions, Issues, Dependencies",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "RAID ID and description",
+                "Impact owner and mitigation",
+                "Decision expiry and evidence"
+              ],
+              "rows": [
+                [
+                  "{{raid_description}}",
+                  "{{impact_mitigation_owner}}",
+                  "{{raid_decision_evidence}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "raids",
+          "recommended": false
+        },
+        {
+          "title": "Architecture Decisions / ADRs",
+          "fields": [
+            {
+              "label": "Decision register and canonical ADR links",
+              "value": "{{adr_register}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "adrs",
+          "recommended": false
+        },
+        {
+          "title": "Approval Section",
+          "fields": [
+            {
+              "label": "Reviewed basis and architecture decision",
+              "value": "{{hla_approval_basis}}"
+            },
+            {
+              "label": "Conditions and residual risks",
+              "value": "{{hla_conditions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "hla-approval",
+          "recommended": false
+        },
+        {
+          "title": "View state coverage register",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "View",
+                "Baseline transition target",
+                "Source revision and reviewer"
+              ],
+              "rows": [
+                [
+                  "Business",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Information",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Application",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Integration",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Security",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Technology",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Deployment",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ],
+                [
+                  "Operations",
+                  "{{states_or_na}}",
+                  "{{source_revision_reviewer}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": true
+        }
+      ],
+      "completionChecks": [
+        "All applicable views have baseline, transition and target plus current source links.",
+        "Unresolved or changed source requirements are reviewed before approval.",
+        "ADRs explain alternatives, consequences and verification.",
+        "Security, deployment, recovery and operational ownership are explicit.",
+        "Diagram renders and source match the approved revision."
+      ],
+      "references": [
+        {
+          "title": "The Open Group TOGAF Standard",
+          "url": "https://www.opengroup.org/togaf"
+        },
+        {
+          "title": "TM Forum Open Digital Architecture",
+          "url": "https://www.tmforum.org/oda/about-oda/"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-08",
+      "slug": "adr",
+      "title": "Architecture Decision Record",
+      "stage": "hla",
+      "version": "1.0.0",
+      "owner": "Decision architect",
+      "reviewer": "Affected domain owners",
+      "approver": "Architecture Lead",
+      "purpose": "Record a single consequential architecture choice and why it satisfies the approved requirement basis.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "hla-pack"
+      ],
+      "wikiPath": "/Architecture/ADRs",
+      "requiredInputs": [
+        "Decision context and requirement revisions",
+        "Candidate options and constraints",
+        "Relevant standards and patterns"
+      ],
+      "skillRefs": [
+        "hla/architecture-impact-review"
+      ],
+      "files": {
+        "word": "word/hla/kente-tpl-08-adr.docx",
+        "markdown": "markdown/hla/kente-tpl-08-adr.md"
+      },
+      "sha256": {
+        "word": "79d49743536622159efe60eed218f1ccdc1f0caa0ba4357b6987c9dbf85ce778",
+        "markdown": "ca353a0b0cec07fed7d7c2a9a946d2732abbbd69460c1ef846f5afb3dd027d27"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "hla-pack",
+          "sectionId": "adrs",
+          "title": "Architecture Decisions / ADRs"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Keep one decision per record. Distinguish a proposed choice from an accepted decision.",
+        "Link superseded decisions rather than erasing history. Record who owns consequences and follow-up tests."
+      ],
+      "contentSections": [
+        {
+          "title": "Decision identity",
+          "fields": [
+            {
+              "label": "ADR ID status and date",
+              "value": "{{adr_id_status_date}}"
+            },
+            {
+              "label": "Source BR FR NFR and HLA links",
+              "value": "{{adr_sources}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Context and decision drivers",
+          "fields": [
+            {
+              "label": "Problem constraints and forces",
+              "value": "{{adr_context}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Options considered",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Option",
+                "Benefits and costs",
+                "Risk and constraint fit"
+              ],
+              "rows": [
+                [
+                  "{{option}}",
+                  "{{benefits_costs}}",
+                  "{{option_risk_fit}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Proposed decision",
+          "fields": [
+            {
+              "label": "Chosen option and rationale",
+              "value": "{{proposed_decision}}"
+            },
+            {
+              "label": "Tradeoffs and consequences",
+              "value": "{{decision_consequences}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Verification and ownership",
+          "fields": [
+            {
+              "label": "Tests metrics and evidence needed",
+              "value": "{{decision_verification}}"
+            },
+            {
+              "label": "Actions owners and review trigger",
+              "value": "{{decision_follow_up}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Decision lifecycle",
+          "fields": [
+            {
+              "label": "Supersedes or is superseded by",
+              "value": "{{adr_supersession}}"
+            },
+            {
+              "label": "Authorized acceptance record",
+              "value": "{{adr_acceptance}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Alternatives and rejection reasons are recorded.",
+        "Consequences have owners and testable verification.",
+        "Acceptance references the reviewed revision and accountable approver."
+      ],
+      "references": [
+        {
+          "title": "The Open Group TOGAF Standard",
+          "url": "https://www.opengroup.org/togaf"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-09",
+      "slug": "lld",
+      "title": "Low Level Design",
+      "stage": "solution-design",
+      "version": "1.0.0",
+      "owner": "Solution designer or engineer",
+      "reviewer": "Architect security and QA",
+      "approver": "Technical design authority",
+      "purpose": "Translate accepted architecture and behavior into implementable component, data and interface design.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Solution Design/LLD",
+      "requiredInputs": [
+        "Approved HLA and ADRs",
+        "FRs ACs NFRs and API contracts",
+        "Existing component design and source repository"
+      ],
+      "skillRefs": [
+        "hla/openspec-detailed-design"
+      ],
+      "files": {
+        "word": "word/solution-design/kente-tpl-09-lld.docx",
+        "markdown": "markdown/solution-design/kente-tpl-09-lld.md"
+      },
+      "sha256": {
+        "word": "9c49173c7e859541108f46e86d84e1e2f41717791cbcf491323fa85704517092",
+        "markdown": "fb22f4405d51352d19b1f15548459429b974d9366e423960e3f2c9a3ff63c903"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "This is a lifecycle asset; the workbench has no separate Solution Design workspace today.",
+        "Reference authoritative API schemas and OpenSpec artifacts instead of copying a divergent contract into prose."
+      ],
+      "contentSections": [
+        {
+          "title": "Design context and boundaries",
+          "fields": [
+            {
+              "label": "Component responsibility and source revisions",
+              "value": "{{design_context}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Modules and interfaces",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Module and owner",
+                "Inputs outputs and contract",
+                "Failure and idempotency"
+              ],
+              "rows": [
+                [
+                  "{{module_owner}}",
+                  "{{module_contract}}",
+                  "{{failure_idempotency}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Data and state",
+          "fields": [
+            {
+              "label": "Schema ownership transactions and lifecycle",
+              "value": "{{data_state}}"
+            },
+            {
+              "label": "Concurrency consistency and migration",
+              "value": "{{consistency_migration}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Behavior and interaction",
+          "fields": [
+            {
+              "label": "Sequence state transitions and BDD links",
+              "value": "{{design_behavior}}"
+            },
+            {
+              "label": "Diagram source render and placement",
+              "value": "{{design_diagram}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Security and runtime",
+          "fields": [
+            {
+              "label": "Trust permissions and secret references",
+              "value": "{{design_security}}"
+            },
+            {
+              "label": "Topology capacity SLOs and observability",
+              "value": "{{design_runtime}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Implementation and verification",
+          "fields": [
+            {
+              "label": "Story Task and test design links",
+              "value": "{{design_tasks_tests}}"
+            },
+            {
+              "label": "Compatibility rollback and conformance checks",
+              "value": "{{design_rollback_checks}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Design realizes FR/ACs and honors recorded ADRs.",
+        "Failure, retry, idempotency and data protection are explicit.",
+        "Tasks and tests cover functional behavior and applicable NFRs."
+      ],
+      "references": [
+        {
+          "title": "OpenSpec project and documentation",
+          "url": "https://github.com/Fission-AI/OpenSpec"
+        },
+        {
+          "title": "The Open Group TOGAF Standard",
+          "url": "https://www.opengroup.org/togaf"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-10",
+      "slug": "openspec-change",
+      "title": "OpenSpec Baseline and Change Proposal",
+      "stage": "solution-design",
+      "version": "1.0.0",
+      "owner": "Solution designer or Functional Analyst",
+      "reviewer": "Architect QA and affected owners",
+      "approver": "Accountable change authority",
+      "purpose": "Describe a proposed specification delta against a known baseline with behavioral verification and review evidence.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "hla-pack"
+      ],
+      "wikiPath": "/Solution Design/OpenSpec Changes/{{change_id}}",
+      "requiredInputs": [
+        "Current specification revision and repository",
+        "Approved change intent and source requirements",
+        "LLD and affected contracts"
+      ],
+      "skillRefs": [
+        "business/openspec-functional-delta",
+        "hla/openspec-detailed-design"
+      ],
+      "files": {
+        "word": "word/solution-design/kente-tpl-10-openspec-change.docx",
+        "markdown": "markdown/solution-design/kente-tpl-10-openspec-change.md"
+      },
+      "sha256": {
+        "word": "682cb849db7c982eb36cd8025ddecd33d1a160d438aeba77f0b29d02721f77f6",
+        "markdown": "588887f97c5cd5b6b0bf2d8b78c2151a6a56784a7c597f0d5f16aaa17f370978"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "This companion document is not an executable OpenSpec package. Use the approved OpenSpec toolchain and version to produce native artifacts.",
+        "Separate normative specifications from discussion and preserve the baseline until the change is accepted."
+      ],
+      "contentSections": [
+        {
+          "title": "Baseline and change identity",
+          "fields": [
+            {
+              "label": "Change ID repository and baseline commit",
+              "value": "{{change_baseline}}"
+            },
+            {
+              "label": "Toolchain version and artifact locations",
+              "value": "{{openspec_toolchain}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Why the change is needed",
+          "fields": [
+            {
+              "label": "Business outcome and approved source links",
+              "value": "{{change_reason}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Specification delta",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Requirement or capability",
+                "Added changed or removed behavior",
+                "Compatibility and impact"
+              ],
+              "rows": [
+                [
+                  "{{spec_requirement}}",
+                  "{{spec_delta}}",
+                  "{{compatibility_impact}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Behavior scenarios",
+          "fields": [
+            {
+              "label": "Given When Then and examples references",
+              "value": "{{change_scenarios}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Design and implementation plan",
+          "fields": [
+            {
+              "label": "LLD ADRs and migration",
+              "value": "{{change_design}}"
+            },
+            {
+              "label": "Tasks dependencies and owners",
+              "value": "{{change_tasks}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Verification and archive",
+          "fields": [
+            {
+              "label": "Validation commands and semantic checks",
+              "value": "{{change_verification}}"
+            },
+            {
+              "label": "Evidence review and archive condition",
+              "value": "{{change_archive}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Baseline and change artifacts are identifiable by revision.",
+        "All changed behaviors have scenarios and verification.",
+        "Compatibility and rollback impacts are reviewed.",
+        "Native artifacts are validated with the approved toolchain before merge or archive."
+      ],
+      "references": [
+        {
+          "title": "OpenSpec project and documentation",
+          "url": "https://github.com/Fission-AI/OpenSpec"
+        },
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-11",
+      "slug": "test-strategy",
+      "title": "Test Strategy and Scope",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Test architect or Quality Engineer",
+      "reviewer": "Independent QA reviewer and domain owners",
+      "approver": "QA Lead",
+      "purpose": "Select risk-based test coverage from requirements and architecture before implementation and execution.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/Test Strategy",
+      "requiredInputs": [
+        "Approved FR AC NFR and HLA revisions",
+        "API contracts and delivery slices",
+        "Environment access and data policies"
+      ],
+      "skillRefs": [
+        "testing/derive-test-strategy",
+        "qa/review-test-strategy"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-11-test-strategy.docx",
+        "markdown": "markdown/quality/kente-tpl-11-test-strategy.md"
+      },
+      "sha256": {
+        "word": "7b6a4e77ac8b6017d708ad652b4cc1be00ae3d3473796f1adc7c30521e8da039",
+        "markdown": "69a812e06b6102aeaa1083d7f04bb242e77ca36c9caace46bbe8ab8662c994db"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "qa-strategy",
+          "title": "Test Strategy and Scope"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "quality-risks",
+          "title": "Quality Risks"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Separate test authoring and execution from independent QA verification. Identify who can approve each result.",
+        "Define workload, thresholds and environment for performance. Playwright concurrency evidence is not high-scale load certification."
+      ],
+      "contentSections": [
+        {
+          "title": "Test Strategy and Scope",
+          "fields": [
+            {
+              "label": "Objectives inclusions exclusions and release slice",
+              "value": "{{test_scope}}"
+            },
+            {
+              "label": "Source baseline and independent review roles",
+              "value": "{{test_basis_roles}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "qa-strategy",
+          "recommended": false
+        },
+        {
+          "title": "Quality Risks",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Risk and impacted requirement",
+                "Likelihood impact and priority",
+                "Mitigation test and owner"
+              ],
+              "rows": [
+                [
+                  "{{quality_risk_source}}",
+                  "{{risk_priority}}",
+                  "{{mitigation_test_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "quality-risks",
+          "recommended": false
+        },
+        {
+          "title": "Test applicability and levels",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Test area",
+                "Applicable rationale and level",
+                "Threshold evidence and owner"
+              ],
+              "rows": [
+                [
+                  "Unit and component",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "API event and integration",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Journey and UAT",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Accessibility and visual",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Security and privacy",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Performance and capacity",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Resilience and recovery",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ],
+                [
+                  "Deployment and operations",
+                  "{{applicability_level}}",
+                  "{{threshold_evidence_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Environment and data",
+          "fields": [
+            {
+              "label": "Approved targets access isolation and cleanup",
+              "value": "{{test_environments}}"
+            },
+            {
+              "label": "Synthetic data fixtures and privacy controls",
+              "value": "{{test_data_policy}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Automation and execution",
+          "fields": [
+            {
+              "label": "BDD automation suitability and pipeline stages",
+              "value": "{{automation_plan}}"
+            },
+            {
+              "label": "Browser matrix concurrency budgets and stop criteria",
+              "value": "{{execution_limits}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Entry exit and evidence",
+          "fields": [
+            {
+              "label": "Design review and execution prerequisites",
+              "value": "{{entry_criteria}}"
+            },
+            {
+              "label": "Coverage defect and UAT thresholds",
+              "value": "{{exit_criteria}}"
+            },
+            {
+              "label": "Run metadata retention and redaction",
+              "value": "{{evidence_policy}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Functional and NFR coverage follow risk, not only happy paths.",
+        "Environments and datasets are authorized and reproducible.",
+        "Measured budgets and exit criteria are explicit.",
+        "Independent review and evidence retention are owned."
+      ],
+      "references": [
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        },
+        {
+          "title": "Playwright Test documentation",
+          "url": "https://playwright.dev/docs/intro"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-12",
+      "slug": "bdd-cases",
+      "title": "BDD Test Cases and Data",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Quality Engineer or Functional Analyst",
+      "reviewer": "Business Owner and independent QA",
+      "approver": "QA Lead",
+      "purpose": "Define observable behavior and trace each acceptance criterion to a test case and safe repeatable examples.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "frs",
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/Test Cases",
+      "requiredInputs": [
+        "Approved FRs and acceptance criteria",
+        "Test strategy and business rules",
+        "Contracts and deterministic data sets"
+      ],
+      "skillRefs": [
+        "testing/create-requirement-traceability",
+        "testing/prepare-test-data",
+        "qa/verify-acceptance-coverage"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-12-bdd-cases.docx",
+        "markdown": "markdown/quality/kente-tpl-12-bdd-cases.md"
+      },
+      "sha256": {
+        "word": "2666f9a34803c3a452a0662c2171977ee1bb6c6767076ed07d4691bdcd410688",
+        "markdown": "04e3fc1721bedf55f016246da617673a0f55349defd7c3453bdf5b9a6da9c4f9"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "coverage-matrix",
+          "title": "Requirement Coverage Matrix"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-scenarios",
+          "title": "Test Scenarios"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-cases",
+          "title": "Test Cases"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "test-data",
+          "title": "Test Data"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Use Given for preconditions, When for the stimulus and Then for observable outcomes. Include negative and permission paths where applicable.",
+        "Design approval is not an execution result. Keep status, actual observations and evidence blank until a run occurs."
+      ],
+      "contentSections": [
+        {
+          "title": "Requirement Coverage Matrix",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "BR FR and AC",
+                "Scenario and case",
+                "Data contract NFR and gap"
+              ],
+              "rows": [
+                [
+                  "{{coverage_br_fr_ac}}",
+                  "{{scenario_case}}",
+                  "{{data_contract_gap}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "coverage-matrix",
+          "recommended": false
+        },
+        {
+          "title": "Test Scenarios",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Scenario Feature and Rule",
+                "Source and priority",
+                "Tags and applicability"
+              ],
+              "rows": [
+                [
+                  "{{scenario_feature_rule}}",
+                  "{{scenario_source_priority}}",
+                  "{{bdd_tags_applicability}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "test-scenarios",
+          "recommended": false
+        },
+        {
+          "title": "Test Cases",
+          "fields": [
+            {
+              "label": "Case ID scenario AC and design revision",
+              "value": "{{case_basis}}"
+            },
+            {
+              "label": "Given",
+              "value": "{{bdd_given}}"
+            },
+            {
+              "label": "When",
+              "value": "{{bdd_when}}"
+            },
+            {
+              "label": "Then",
+              "value": "{{bdd_then}}"
+            },
+            {
+              "label": "Expected result and automation suitability",
+              "value": "{{expected_automation}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "test-cases",
+          "recommended": false
+        },
+        {
+          "title": "Test Data",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Data set and case",
+                "Inputs boundaries and expected outcome",
+                "Classification reset and owner"
+              ],
+              "rows": [
+                [
+                  "{{dataset_case}}",
+                  "{{inputs_expected}}",
+                  "{{classification_reset_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "test-data",
+          "recommended": false
+        },
+        {
+          "title": "API and UAT linkage",
+          "fields": [
+            {
+              "label": "Request auth state expected status and assertions",
+              "value": "{{api_bdd_link}}"
+            },
+            {
+              "label": "Business acceptance owner and evidence needed",
+              "value": "{{uat_case_link}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Examples and review",
+          "fields": [
+            {
+              "label": "Scenario outline examples or fixture reference",
+              "value": "{{bdd_examples}}"
+            },
+            {
+              "label": "Review feedback and unresolved gaps",
+              "value": "{{case_review_gaps}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Every behavioral AC has a linked current-revision case.",
+        "Preconditions actions and observable outcomes are unambiguous.",
+        "Data has boundaries, expected results and cleanup rules.",
+        "UAT and API behavior use BDD; strategy or evidence logs need not."
+      ],
+      "references": [
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-13",
+      "slug": "run-evidence",
+      "title": "Execution Evidence and Defect Retest Record",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Test executor",
+      "reviewer": "Independent evidence reviewer",
+      "approver": "QA Lead",
+      "purpose": "Record what actually ran, preserve run-specific evidence and connect failures to defects and verified retests.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance",
+        "api-contracts"
+      ],
+      "wikiPath": "/QA/Test Evidence",
+      "requiredInputs": [
+        "Versioned test cases and expected results",
+        "Approved environment and synthetic data",
+        "Run reports screenshots traces or API results"
+      ],
+      "skillRefs": [
+        "testing/execute-test-suite",
+        "testing/publish-test-evidence",
+        "qa/verify-test-evidence",
+        "qa/triage-defect"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-13-run-evidence.docx",
+        "markdown": "markdown/quality/kente-tpl-13-run-evidence.md"
+      },
+      "sha256": {
+        "word": "b14262aa0dd9bdaeda35d8db302ecc4b80f9ce9a9ff5de0d906fcd852a5fbef4",
+        "markdown": "142eba257d970a2ec9024ecee58c940a482f18f6b96cdb86547e2d166764a89a"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "api-evidence",
+          "title": "API Contract Test Evidence"
+        },
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "defects-closure",
+          "title": "Defects, Retest, and Closure"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Each attachment belongs to a specific run and test case. A screenshot alone is not proof of all assertions.",
+        "Record actual observations and tested versions. Do not infer a pass from test generation or a file name.",
+        "Redact PII, tokens, cookies and sensitive request bodies. Preserve the original locally when remote upload fails."
+      ],
+      "contentSections": [
+        {
+          "title": "Run identity and conditions",
+          "fields": [
+            {
+              "label": "Run ID case revision and environment",
+              "value": "{{run_case_revision_env}}"
+            },
+            {
+              "label": "Build commit browser target and time window",
+              "value": "{{run_build_target_time}}"
+            },
+            {
+              "label": "Executor and authorized scope",
+              "value": "{{run_executor_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Observed results",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Step or assertion",
+                "Expected and actual",
+                "Result duration and evidence"
+              ],
+              "rows": [
+                [
+                  "{{assertion}}",
+                  "{{expected_actual}}",
+                  "{{result_duration_evidence}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Evidence register",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Evidence and run IDs",
+                "File MIME size and checksum",
+                "Storage URL access and retention"
+              ],
+              "rows": [
+                [
+                  "{{evidence_run_ids}}",
+                  "{{file_integrity}}",
+                  "{{evidence_access_retention}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "API Contract Test Evidence",
+          "fields": [
+            {
+              "label": "Contract fixture environment and revision",
+              "value": "{{api_run_basis}}"
+            },
+            {
+              "label": "Expected actual status and failed assertions",
+              "value": "{{api_actual_assertions}}"
+            },
+            {
+              "label": "Parity or accepted variance evidence",
+              "value": "{{api_parity_evidence}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "api-evidence",
+          "recommended": false
+        },
+        {
+          "title": "Defects, Retest, and Closure",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Defect source and severity",
+                "Reproduction owner and resolution",
+                "Passing retest and closure decision"
+              ],
+              "rows": [
+                [
+                  "{{defect_source_severity}}",
+                  "{{reproduction_resolution}}",
+                  "{{retest_closure}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "defects-closure",
+          "recommended": false
+        },
+        {
+          "title": "Automation provenance",
+          "fields": [
+            {
+              "label": "Suite harness skill agent tool and model versions",
+              "value": "{{automation_versions}}"
+            },
+            {
+              "label": "Report trace screenshot and ADO links",
+              "value": "{{automation_artifact_links}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Evidence identifies the exact case revision, build and environment.",
+        "Results contain actual observations and failed assertion details.",
+        "High or critical defects are resolved or explicitly risk accepted.",
+        "Closure names a passing current retest and accountable reviewer."
+      ],
+      "references": [
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        },
+        {
+          "title": "Playwright Test documentation",
+          "url": "https://playwright.dev/docs/intro"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-14",
+      "slug": "qa-signoff",
+      "title": "Independent QA Review and Signoff",
+      "stage": "quality",
+      "version": "1.0.0",
+      "owner": "Independent QA reviewer",
+      "reviewer": "Business acceptance owner and domain leads",
+      "approver": "QA Lead and accountable business approver",
+      "purpose": "Reach a bounded independent quality decision using current coverage, execution evidence, defects and business acceptance.",
+      "scope": "project",
+      "workspaceAvailability": "current",
+      "relatedWorkbenchDocumentIds": [
+        "qa-assurance"
+      ],
+      "wikiPath": "/QA/QA Review and Signoff",
+      "requiredInputs": [
+        "Approved requirements and test design",
+        "Current run evidence and defect register",
+        "UAT acceptance and residual risk evidence"
+      ],
+      "skillRefs": [
+        "qa/verify-test-evidence",
+        "qa/evaluate-quality-gate",
+        "qa/verify-release-slice-readiness"
+      ],
+      "files": {
+        "word": "word/quality/kente-tpl-14-qa-signoff.docx",
+        "markdown": "markdown/quality/kente-tpl-14-qa-signoff.md"
+      },
+      "sha256": {
+        "word": "219b158f20201ee62754edcd62410ce9673f49b71ce56c24e4c70ea979c408fb",
+        "markdown": "d5805f10f2276ac71577fa9896f19756532a5da1ab20fd4cdc87fa8749fdab5e"
+      },
+      "sectionMappings": [
+        {
+          "documentId": "qa-assurance",
+          "sectionId": "uat-evidence",
+          "title": "UAT Evidence and Sign-off"
+        }
+      ],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Keep the test executor and independent verification roles distinguishable; record independence limitations and escalation.",
+        "A QA execution sign-off, QA document approval and release authorization are different decisions.",
+        "Approvals must bind to reviewed versions and scope; changed tests or requirements require impact review."
+      ],
+      "contentSections": [
+        {
+          "title": "Review scope and independence",
+          "fields": [
+            {
+              "label": "Release slice environment and reviewed revisions",
+              "value": "{{qa_review_scope}}"
+            },
+            {
+              "label": "Reviewers independence and conflicts",
+              "value": "{{qa_independence}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Coverage and current evidence",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Requirement and criterion",
+                "Case run and evidence",
+                "Independent finding and gap"
+              ],
+              "rows": [
+                [
+                  "{{review_fr_ac}}",
+                  "{{review_case_run}}",
+                  "{{independent_gap}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Risk based verification",
+          "fields": [
+            {
+              "label": "API security performance accessibility and resilience findings",
+              "value": "{{qa_nfr_findings}}"
+            },
+            {
+              "label": "Flaky tests and excluded coverage",
+              "value": "{{flaky_exclusions}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Defect and residual risk review",
+          "fields": [
+            {
+              "label": "Open critical or high defects and accepted risks",
+              "value": "{{qa_open_risks}}"
+            },
+            {
+              "label": "Owners evidence expiry and follow-up",
+              "value": "{{qa_risk_follow_up}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "UAT Evidence and Sign-off",
+          "fields": [
+            {
+              "label": "Business acceptance scope and evidence files",
+              "value": "{{uat_evidence_scope}}"
+            },
+            {
+              "label": "Decision rationale conditions and revision basis",
+              "value": "{{uat_decision_basis}}"
+            },
+            {
+              "label": "Authorized approver and actual timestamp",
+              "value": "{{uat_approver_timestamp}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": "uat-evidence",
+          "recommended": false
+        },
+        {
+          "title": "Quality verdict and handoff",
+          "fields": [
+            {
+              "label": "Pass fail or conditional recommendation",
+              "value": "{{qa_verdict}}"
+            },
+            {
+              "label": "Blocking conditions and next accountable owner",
+              "value": "{{qa_handoff}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "All approved behavioral criteria have tests and current execution evidence.",
+        "API-linked behavior has passing or valid risk-accepted evidence.",
+        "Critical defects, evidence authenticity and UAT are independently reviewed.",
+        "Unresolved blockers prevent acceptance; exceptions have authorized evidence-backed decisions."
+      ],
+      "references": [
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-15",
+      "slug": "implementation-tdd",
+      "title": "Implementation and TDD Plan",
+      "stage": "execution",
+      "version": "1.0.0",
+      "owner": "Implementing engineer",
+      "reviewer": "Technical peer and test reviewer",
+      "approver": "Technical Lead",
+      "purpose": "Plan implementation and verification tasks from an approved design and testable Story without bypassing review gates.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Execution/Implementation Plan",
+      "requiredInputs": [
+        "Ready Story with FR AC and NFR links",
+        "Approved LLD ADR and contract revisions",
+        "Test strategy and authorized tools"
+      ],
+      "skillRefs": [
+        "backlog/derive-implementation-tasks",
+        "testing/author-unit-tests"
+      ],
+      "files": {
+        "word": "word/execution/kente-tpl-15-implementation-tdd.docx",
+        "markdown": "markdown/execution/kente-tpl-15-implementation-tdd.md"
+      },
+      "sha256": {
+        "word": "4bae7a26d65a2c8e8fed0c7b9a293467bf2417e708b53e8146e8b023151b4a80",
+        "markdown": "6a5a6ae838e5ec79ecef047eae0a98be724be302d8b0b7567e96d703790ac06b"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "This is a lifecycle asset, not an implemented execution workspace.",
+        "TDD records the failing test, minimum change and refactor evidence. Planned commands are not executed results."
+      ],
+      "contentSections": [
+        {
+          "title": "Task scope and design basis",
+          "fields": [
+            {
+              "label": "Story Task source and repository revision",
+              "value": "{{implementation_basis}}"
+            },
+            {
+              "label": "Included change exclusions and prerequisites",
+              "value": "{{implementation_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "TDD increments",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Behavior and test",
+                "Red green and refactor evidence",
+                "Owner and completion rule"
+              ],
+              "rows": [
+                [
+                  "{{tdd_behavior_test}}",
+                  "{{tdd_evidence}}",
+                  "{{tdd_owner_done}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Implementation procedure",
+          "fields": [
+            {
+              "label": "Modules contracts data and migration changes",
+              "value": "{{implementation_steps}}"
+            },
+            {
+              "label": "Dependencies rollback and safe retry",
+              "value": "{{implementation_recovery}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Verification plan",
+          "fields": [
+            {
+              "label": "Unit component contract integration and journey checks",
+              "value": "{{implementation_tests}}"
+            },
+            {
+              "label": "Applicable NFR and semantic success checks",
+              "value": "{{implementation_nfr_checks}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Agent execution controls",
+          "fields": [
+            {
+              "label": "Skill agent tool model and policy versions",
+              "value": "{{execution_versions}}"
+            },
+            {
+              "label": "Allowed tools authentication approval and stop conditions",
+              "value": "{{execution_controls}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Review and evidence handoff",
+          "fields": [
+            {
+              "label": "Code review pull request and run artifacts",
+              "value": "{{implementation_review_evidence}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Each increment has an AC and verifiable output.",
+        "Tests and business outcomes are verified, not just code compilation.",
+        "State-changing operations follow the approved authorization policy.",
+        "Review and evidence are complete before merge or downstream handoff."
+      ],
+      "references": [
+        {
+          "title": "OpenSpec project and documentation",
+          "url": "https://github.com/Fission-AI/OpenSpec"
+        },
+        {
+          "title": "Cucumber Gherkin reference",
+          "url": "https://cucumber.io/docs/gherkin/reference/"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-16",
+      "slug": "conformance-handoff",
+      "title": "Implementation Conformance and Handoff",
+      "stage": "execution",
+      "version": "1.0.0",
+      "owner": "Implementing engineer",
+      "reviewer": "Architect and independent QA",
+      "approver": "Technical Lead",
+      "purpose": "Compare the implemented change with its approved specification and hand over verifiable execution evidence.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Execution/Conformance and Handoff",
+      "requiredInputs": [
+        "Implemented commit and build artifacts",
+        "Approved specification and design",
+        "Test results and review decisions"
+      ],
+      "skillRefs": [
+        "qa/verify-design-conformance",
+        "qa/verify-backlog-evidence-links"
+      ],
+      "files": {
+        "word": "word/execution/kente-tpl-16-conformance-handoff.docx",
+        "markdown": "markdown/execution/kente-tpl-16-conformance-handoff.md"
+      },
+      "sha256": {
+        "word": "93719f57f99c41cc6370dec04690bcccdc90e94e80fd8ff3170a170799a8d37b",
+        "markdown": "3615f3e0a46b2e19449dd2dbc0d0e443be6d3539d76012c5ce60e6533119d006"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Report deviations as decisions to resolve, not as silently accepted design changes.",
+        "Keep review of code, conformance and independent QA evidence separate even when they share source links."
+      ],
+      "contentSections": [
+        {
+          "title": "Implementation identity",
+          "fields": [
+            {
+              "label": "Commit build repository and deployment artifact",
+              "value": "{{implemented_identity}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Conformance matrix",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "FR AC NFR and design",
+                "Implementation location",
+                "Verification and deviation"
+              ],
+              "rows": [
+                [
+                  "{{conformance_source}}",
+                  "{{code_location}}",
+                  "{{verification_deviation}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Test and review evidence",
+          "fields": [
+            {
+              "label": "Run IDs reports and review decisions",
+              "value": "{{conformance_evidence}}"
+            },
+            {
+              "label": "Unverified behavior and waived checks",
+              "value": "{{conformance_gaps}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Design and contract deviations",
+          "fields": [
+            {
+              "label": "Difference impact ADR and change approval",
+              "value": "{{design_deviations}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Operational handoff",
+          "fields": [
+            {
+              "label": "Migration configuration observability and recovery",
+              "value": "{{operations_handoff}}"
+            },
+            {
+              "label": "Known issues ownership and support links",
+              "value": "{{known_issues_owner}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Handoff decision",
+          "fields": [
+            {
+              "label": "Receiving owner scope and acceptance evidence",
+              "value": "{{handoff_acceptance}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Implemented source and artifact versions are immutable and identifiable.",
+        "Every behavior and deviation has a disposition.",
+        "Independent QA can reproduce checks from the evidence package.",
+        "Receiving owners acknowledge remaining work and operational constraints."
+      ],
+      "references": [
+        {
+          "title": "OpenSpec project and documentation",
+          "url": "https://github.com/Fission-AI/OpenSpec"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-17",
+      "slug": "release-readiness",
+      "title": "Release Readiness and Residual Risk Decision",
+      "stage": "delivery",
+      "version": "1.0.0",
+      "owner": "Release owner",
+      "reviewer": "QA security architecture and operations leads",
+      "approver": "Authorized release authority",
+      "purpose": "Make a release-specific go or no-go decision from current scope, independent assurance and residual risk.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Delivery/Release Readiness",
+      "requiredInputs": [
+        "Release scope and immutable build",
+        "QA verdict and conformance evidence",
+        "Deployment rollback and support plans"
+      ],
+      "skillRefs": [
+        "qa/verify-release-slice-readiness",
+        "qa/verify-azure-deployment-readiness"
+      ],
+      "files": {
+        "word": "word/delivery/kente-tpl-17-release-readiness.docx",
+        "markdown": "markdown/delivery/kente-tpl-17-release-readiness.md"
+      },
+      "sha256": {
+        "word": "0cd58019cebd3f6cb492e792184406466a07ce23a4118c1cd639c4e32c0a39d0",
+        "markdown": "3d8841414668fbb269495997c519c9ced0ff9a2a06df9b782201eff3419b6f99"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "This is a lifecycle asset. A document or QA approval alone never authorizes a production release.",
+        "Risk acceptance must identify a named authorized approver, evidence, expiry and affected release."
+      ],
+      "contentSections": [
+        {
+          "title": "Release identity and scope",
+          "fields": [
+            {
+              "label": "Release ID build environments and window",
+              "value": "{{release_identity}}"
+            },
+            {
+              "label": "Epics Features Stories and exclusions",
+              "value": "{{release_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Readiness evidence",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Gate or concern",
+                "Evidence and reviewed revision",
+                "Finding owner and blocker"
+              ],
+              "rows": [
+                [
+                  "{{release_gate}}",
+                  "{{release_evidence}}",
+                  "{{release_blocker_owner}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Residual risks and exceptions",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Risk and consequence",
+                "Mitigation evidence and expiry",
+                "Authorized acceptance"
+              ],
+              "rows": [
+                [
+                  "{{release_risk}}",
+                  "{{mitigation_evidence_expiry}}",
+                  "{{risk_acceptance}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Deployment and rollback readiness",
+          "fields": [
+            {
+              "label": "Runbook rehearsal recovery criteria and owner",
+              "value": "{{release_recovery}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Business and operations acceptance",
+          "fields": [
+            {
+              "label": "UAT support monitoring and communications",
+              "value": "{{release_acceptance}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Release decision",
+          "fields": [
+            {
+              "label": "Go no-go or conditional decision and rationale",
+              "value": "{{release_decision}}"
+            },
+            {
+              "label": "Named approver actual time and conditions",
+              "value": "{{release_authorization}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Release scope matches the tested build and current approved revisions.",
+        "Blocking quality, security and operational findings are resolved.",
+        "Residual risks have valid acceptance and tracked expiry.",
+        "Rollback and support owners are ready before explicit release authorization."
+      ],
+      "references": [
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-18",
+      "slug": "deployment-handover",
+      "title": "Deployment and Operational Handover",
+      "stage": "delivery",
+      "version": "1.0.0",
+      "owner": "Deployment or operations engineer",
+      "reviewer": "Service owner security and QA",
+      "approver": "Release authority and operations owner",
+      "purpose": "Provide an executable human-reviewed deployment procedure with observable verification and safe recovery.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Delivery/Deployment and Handover",
+      "requiredInputs": [
+        "Authorized release and build digest",
+        "Environment access and infrastructure design",
+        "Monitoring support and recovery procedures"
+      ],
+      "skillRefs": [
+        "qa/verify-azure-deployment-readiness",
+        "testing/provision-test-environment"
+      ],
+      "files": {
+        "word": "word/delivery/kente-tpl-18-deployment-handover.docx",
+        "markdown": "markdown/delivery/kente-tpl-18-deployment-handover.md"
+      },
+      "sha256": {
+        "word": "62029b9890525de0c297590d1e8a40fd6fa61c8eed97d1e4410b55900bf05c28",
+        "markdown": "d2e1189a271013d92b41734a19b29de4b79e336ae5ea0a1f1e6ce0b9a23a4ee5"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Use secret-store references rather than values. Commands require environment-specific review before execution.",
+        "Record what actually ran separately from planned steps. Do not assume successful deployment proves business functionality."
+      ],
+      "contentSections": [
+        {
+          "title": "Release and environment basis",
+          "fields": [
+            {
+              "label": "Release authorization environment and artifact digest",
+              "value": "{{deploy_basis}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Prerequisites and change window",
+          "fields": [
+            {
+              "label": "Access backups capacity dependencies and notification",
+              "value": "{{deploy_prerequisites}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Deployment steps",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Step and accountable owner",
+                "Approved command or action",
+                "Expected check and stop condition"
+              ],
+              "rows": [
+                [
+                  "{{deploy_step_owner}}",
+                  "{{approved_action}}",
+                  "{{check_stop}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Verification and observation",
+          "fields": [
+            {
+              "label": "Smoke business transaction and NFR checks",
+              "value": "{{deploy_verification}}"
+            },
+            {
+              "label": "Metrics alerts dashboard and observation period",
+              "value": "{{deploy_observation}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Rollback and recovery",
+          "fields": [
+            {
+              "label": "Triggers safe reversal data recovery and owner",
+              "value": "{{rollback_procedure}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Operational acceptance",
+          "fields": [
+            {
+              "label": "Support rota SLOs runbooks and escalation",
+              "value": "{{support_handover}}"
+            },
+            {
+              "label": "Actual deployment record and acceptance evidence",
+              "value": "{{actual_handover}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Artifact, environment and release authorization match.",
+        "Steps have checks, stop conditions and accountable owners.",
+        "Recovery covers data and compatibility as well as application rollback.",
+        "Operational owners acknowledge alerts, support and incident procedures."
+      ],
+      "references": [
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-19",
+      "slug": "incident-analysis",
+      "title": "Defect and Incident Analysis",
+      "stage": "feedback",
+      "version": "1.0.0",
+      "owner": "Incident or defect owner",
+      "reviewer": "Service owner and independent QA",
+      "approver": "Problem management owner",
+      "purpose": "Explain an observed failure, its impact and evidence, and convert corrective work into traceable improvements.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Feedback/Incident Analysis/{{incident_id}}",
+      "requiredInputs": [
+        "Incident or defect record and affected build",
+        "Redacted logs traces and user impact evidence",
+        "Relevant requirements tests and changes"
+      ],
+      "skillRefs": [
+        "qa/triage-defect",
+        "backlog/derive-defect-retest-work"
+      ],
+      "files": {
+        "word": "word/feedback/kente-tpl-19-incident-analysis.docx",
+        "markdown": "markdown/feedback/kente-tpl-19-incident-analysis.md"
+      },
+      "sha256": {
+        "word": "67e0aa052b511eb16c3c7e5cc9016ff4558791f4a929f08fa2a4a622b564e198",
+        "markdown": "b8dbbedb1940b4a576de6739311acf77520ea68d2a49cb6312e33cabbca6e8a1"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Distinguish observed facts from hypotheses. Avoid blame and do not infer root cause from timing alone.",
+        "Route escaped defects back to requirement, design, test and operational gaps where the evidence supports that link."
+      ],
+      "contentSections": [
+        {
+          "title": "Issue and business impact",
+          "fields": [
+            {
+              "label": "Incident defect severity affected users and duration",
+              "value": "{{incident_impact}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Timeline and evidence",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Time and event",
+                "Evidence and source",
+                "Confidence and gap"
+              ],
+              "rows": [
+                [
+                  "{{event_time}}",
+                  "{{event_evidence}}",
+                  "{{confidence_gap}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Cause and contributing conditions",
+          "fields": [
+            {
+              "label": "Verified cause hypotheses and disproving evidence",
+              "value": "{{cause_analysis}}"
+            },
+            {
+              "label": "Requirement design test and operational gaps",
+              "value": "{{escape_analysis}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Containment and correction",
+          "fields": [
+            {
+              "label": "Immediate mitigation change and verification",
+              "value": "{{containment_correction}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Preventive actions",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Action and source gap",
+                "Owner due date and work item",
+                "Verification and effectiveness measure"
+              ],
+              "rows": [
+                [
+                  "{{prevention_action}}",
+                  "{{prevention_owner_due}}",
+                  "{{effectiveness_measure}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Closure and learning",
+          "fields": [
+            {
+              "label": "Retest evidence recurrence review and communication",
+              "value": "{{incident_closure}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Impact and cause are supported by evidence.",
+        "Corrective actions have owners, work items and verification.",
+        "Regression coverage addresses the escaped behavior.",
+        "Closure includes a recurrence or effectiveness review."
+      ],
+      "references": [
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    },
+    {
+      "id": "KENTE-TPL-20",
+      "slug": "improvement-change",
+      "title": "Improvement and Change Request",
+      "stage": "feedback",
+      "version": "1.0.0",
+      "owner": "Change requester",
+      "reviewer": "Affected business architecture and QA owners",
+      "approver": "Accountable change authority",
+      "purpose": "Turn evidence-backed feedback into a controlled change to requirements, design, quality strategy or global standards.",
+      "scope": "project",
+      "workspaceAvailability": "lifecycle-asset",
+      "relatedWorkbenchDocumentIds": [],
+      "wikiPath": "/Feedback/Improvement Requests/{{change_id}}",
+      "requiredInputs": [
+        "Observed gap and source evidence",
+        "Affected baseline versions and owners",
+        "Candidate improvement and success measure"
+      ],
+      "skillRefs": [
+        "shared/governed-proposal",
+        "qa/issue-skill-verification-attestation"
+      ],
+      "files": {
+        "word": "word/feedback/kente-tpl-20-improvement-change.docx",
+        "markdown": "markdown/feedback/kente-tpl-20-improvement-change.md"
+      },
+      "sha256": {
+        "word": "ad3076be5d1f66fd595c13a79817ed23b66963262171e33bd0e6158823fe2650",
+        "markdown": "8736164d6c6436bdc339bd1dde2a05c156f133a36c1cce1e8b34f6091bf9c732"
+      },
+      "sectionMappings": [],
+      "recommendedSections": [],
+      "category": "templates",
+      "authoringGuidance": [
+        "Project changes remain project-scoped. Global template, pattern, policy or skill changes require Admin governance and adoption review.",
+        "A skill change needs evaluation, redacted traces and version-bound verification before activation. Do not approve the same change solely from its author's assertion."
+      ],
+      "contentSections": [
+        {
+          "title": "Improvement context",
+          "fields": [
+            {
+              "label": "Gap evidence impact and requester",
+              "value": "{{improvement_context}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Proposed change and outcome",
+          "fields": [
+            {
+              "label": "Change hypothesis and measurable benefit",
+              "value": "{{improvement_outcome}}"
+            },
+            {
+              "label": "Global or project scope and exclusions",
+              "value": "{{change_scope}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Impact and dependencies",
+          "fields": [],
+          "tables": [
+            {
+              "columns": [
+                "Affected artifact and version",
+                "Change and compatibility impact",
+                "Owner and required review"
+              ],
+              "rows": [
+                [
+                  "{{affected_artifact}}",
+                  "{{change_impact}}",
+                  "{{change_owner_review}}"
+                ]
+              ]
+            }
+          ],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Validation and skill improvement",
+          "fields": [
+            {
+              "label": "Tests behavioral evaluations and independent verifier",
+              "value": "{{improvement_validation}}"
+            },
+            {
+              "label": "Skill agent tool model policy and redacted trace references",
+              "value": "{{improvement_provenance}}"
+            },
+            {
+              "label": "Retest triggers attestation and activation criteria",
+              "value": "{{skill_activation_criteria}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Adoption and rollback",
+          "fields": [
+            {
+              "label": "Version rollout communication and rollback plan",
+              "value": "{{improvement_adoption}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        },
+        {
+          "title": "Change decision and follow-up",
+          "fields": [
+            {
+              "label": "Decision rationale authority and effective date",
+              "value": "{{improvement_decision}}"
+            },
+            {
+              "label": "Benefit measurement date and accountable owner",
+              "value": "{{benefit_review}}"
+            }
+          ],
+          "tables": [],
+          "paragraphs": [],
+          "code": null,
+          "sectionId": null,
+          "recommended": false
+        }
+      ],
+      "completionChecks": [
+        "Change scope and affected baselines are explicit.",
+        "Tests and semantic success criteria verify the intended benefit.",
+        "Global changes follow Admin review; projects do not silently adopt new rules.",
+        "Skill changes preserve version evidence and require re-evaluation and attestation."
+      ],
+      "references": [
+        {
+          "title": "OpenSpec project and documentation",
+          "url": "https://github.com/Fission-AI/OpenSpec"
+        },
+        {
+          "title": "Azure DevOps Wiki Markdown guidance",
+          "url": "https://learn.microsoft.com/en-us/azure/devops/project/wiki/markdown-guidance?view=azure-devops"
+        }
+      ]
+    }
+  ]
+}

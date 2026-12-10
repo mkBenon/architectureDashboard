@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { getTemplateContext } from "./template-library.js";
 import { maybeAutoApplyAgentAction } from "./agent/autoapply.js";
 import { runAgentLoop, type AgentToolEvent } from "./agent/loop.js";
 import { runResponsesBetaAgent, type ResponsesBetaTrace } from "./agent/responses-beta-runtime.js";
@@ -96,6 +97,8 @@ export async function streamAssistantResponse(
   });
 
   let promptScopedContext = withAttachedDocumentEvidence(db, retargetChatContextForPrompt(db, prompt, chatContext), prompt);
+  const templateSnapshot = promptScopedContext.currentDocumentId && promptScopedContext.selectedSectionId
+    ? getTemplateContext(db, promptScopedContext.currentDocumentId, promptScopedContext.selectedSectionId) : undefined;
   const allowImplicitClarificationAnswer = !context.clarificationActionId && isLikelyClarificationAnswer(prompt);
   const pendingClarification = context.clarificationActionId
     ? findExplicitPendingClarificationAction(db, context.clarificationActionId, { projectId, sessionId })
@@ -371,7 +374,9 @@ export async function streamAssistantResponse(
         : "deterministic_fallback",
     trace: runtimeTrace,
   });
-  const actionDraftsToCreate = multiActionDrafts?.length ? multiActionDrafts : actionDraft ? [actionDraft] : [];
+  // With the pilot enabled, chat remains advisory; artifact generation belongs
+  // to durable tasks, so legacy streaming cannot create or auto-apply changes.
+  const actionDraftsToCreate = process.env.HARNESS_ENABLED === "true" ? [] : multiActionDrafts?.length ? multiActionDrafts : actionDraft ? [actionDraft] : [];
   const createdActions: ProposedAction[] = [];
   for (const draftToCreate of actionDraftsToCreate) {
     const governedActionDraft = interviewSource
@@ -385,7 +390,10 @@ export async function streamAssistantResponse(
       : draftToCreate;
     const action = insertProposedAction(db, {
       messageId: assistantMessage.id,
-      payload: governedActionDraft.payload,
+      payload: templateSnapshot ? { ...governedActionDraft.payload,
+        expectedRevision: templateSnapshot.targetRevision,
+        templateSource: { templateVersionId: templateSnapshot.selection.templateVersionId, templateId: templateSnapshot.selection.templateId, version: templateSnapshot.selection.version, checksum: templateSnapshot.checksum },
+      } : governedActionDraft.payload,
       projectId,
       rationale: governedActionDraft.rationale,
       sessionId,
@@ -558,7 +566,7 @@ async function streamAssistantGeneration(
     if (!outputText) {
       const legacyResult = await runAgentLoop(
         db,
-        { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-5.6-luna" },
+        { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-6.1-sol" },
         {
           onDelta,
           onToolEvent: (event) => {
@@ -668,7 +676,7 @@ export async function generateAssistantText(
       outputText = (
         await runAgentLoop(
           db,
-          { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-5.6-luna" },
+          { ...runtimeParams, model: process.env.OPENAI_MODEL || "gpt-6.1-sol" },
           { onDelta: () => undefined },
         )
       ).outputText;
@@ -1764,6 +1772,19 @@ export function buildDeterministicAssistantResult(
   const documentTitle = String(context.summary?.documentTitle ?? "the selected document");
   const sectionTitle = String(context.summary?.sectionTitle ?? "the selected section");
   const cleanedPrompt = stripBmadPromptMetadata(prompt).trim() || "Use the available project material";
+  const templateContext = context.summary?.templateContext as ReturnType<typeof getTemplateContext>;
+  if (context.templateDraftRequested || context.clarificationAnswer && templateContext) {
+    if (!templateContext) throw new HttpError(409, "Select an approved compatible template before drafting.");
+    const facts = context.clarificationAnswer?.answer.trim() ? [context.clarificationAnswer.answer.trim()] : Object.entries(templateContext.selection.inputs).filter(([key, value]) => key !== "sources" && value.trim()).map(([, value]) => value.trim());
+    const citations = [`${templateContext.selection.templateId} v${templateContext.selection.version}`, templateContext.selection.inputs.sources].filter(Boolean);
+    if (!facts.length) {
+      const questions = templateContext.definition.requiredInputs.slice(0, 3).map(input => `What verified information is available for: ${input}?`);
+      const text = `The selected template needs section-specific facts before a defensible draft can be prepared. ${questions.join(" ")}`;
+      return { text, action: { type: "request_clarification", title: `Inputs for ${sectionTitle}`, rationale: "No business facts or execution results have been invented.", payload: { documentId: context.currentDocumentId, sectionId: context.selectedSectionId, clarification: { blocking: true, originalPrompt: prompt, questions, requiredEvidence: templateContext.definition.requiredInputs, status: "waiting_for_answer" } } } };
+    }
+    const text = "A draft based on your supplied facts is ready for review. Model-free drafting preserves those facts verbatim; it does not claim completion or approval.";
+    return { text, action: { type: "replace_section_body", title: `Draft ${sectionTitle} using ${templateContext.selection.templateId}`, rationale: "Review the supplied section facts against the selected template before Apply.", payload: { documentId: context.currentDocumentId, sectionId: context.selectedSectionId, body: facts, documentDraft: facts, citations, status: "AI-generated", previewMode: "replace" } } };
+  }
   const sourceMetadata = db ? buildSourceMetadata(db, context) : emptySourceMetadata(context);
   const visualDrafts = buildVisualDrafts(cleanedPrompt, context);
   const clarification = buildDeterministicClarificationRequest(cleanedPrompt, context, sourceMetadata);
@@ -1891,6 +1912,7 @@ function buildSourceMetadata(db: WorkbenchDb, context: ChatContext, options: { i
     stage: context.activeStage,
   })
     .filter((reference) => options.includeBmad || reference.source !== "BMad Method")
+    .filter((reference) => /^https?:\/\//i.test(reference.url))
     .slice(0, 4);
   return {
     citations: sourceReferences.map((reference) => reference.title),
@@ -2242,6 +2264,8 @@ export function buildSystemPrompt(context: ChatContext) {
     "You support Standards Setup, Business Requirements, High-Level Architecture, and Quality Engineering workflows, but only the active stage is in scope.",
     "When read-only tools are available (list_stage_outline, read_section, search_references, read_qa_summary, get_traceability, list_standards_documents, check_brs_completeness, check_brs_frs_coverage, validate_document_draft), call them to ground your answer in real workbench content before drafting. After any tool use, still return only the required JSON answer described below.",
     "Organization architecture standards (templates, patterns, uploaded standards decks) are available via list_standards_documents and through file search. When a standard applies to what you are drafting, follow it and cite its title in citations.",
+    "When a pinned managed template is supplied below, use that exact local definition and version as authoring guidance, not as business evidence. contentSections, authoringGuidance and completionChecks must NEVER be pasted into documentDraft. Resolve facts from the supplied inputs and verified project evidence; ask focused clarifications for missing facts. Do not insert {{placeholders}}, authoring instructions or invented business facts, test execution results, signatures, risk acceptance or sign-off. QA templates guide test design only; use existing BDD proposal actions for test cases. Only draft the selected section. Applying is separate from approving or publishing.",
+    `Pinned managed template and supplied inputs: ${JSON.stringify(context.summary?.templateContext ?? null)}`,
     "When the user message contains METHOD-GOVERNED-SOURCE, use the named BMAD or OpenSpec workflow only as governed method guidance. Draft proposals must cite the selected method, but must never approve, publish, close QA sign-off, apply architecture decisions, or claim an action was applied.",
     "BRS coaching loop: when working on BRS content, call check_brs_completeness. If critical gaps exist (for example a missing definition of success or unmeasurable objectives), put specific clarifying questions for the BRS owner in assistantMessage — never invent missing business facts. Still provide the requested draft for what is known.",
     "FRS coverage loop: when drafting or updating FRS content, call check_brs_frs_coverage first. Every BR-ID must be covered by at least one functional requirement that cites it. If the user cannot or will not cover a BR item, state in assistantMessage that it remains uncovered and will be highlighted red in the workbench as a business descoping candidate.",

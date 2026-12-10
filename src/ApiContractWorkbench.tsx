@@ -7,6 +7,7 @@ import {
   Play,
   Plus,
   RefreshCcw,
+  Save,
   ShieldAlert,
   Upload,
   XCircle,
@@ -52,6 +53,9 @@ type RiskEvidence = {
 };
 
 type ApiContract = {
+  fingerprint?: string;
+  executionFingerprint?: string;
+  revision?: number;
   acceptanceCriteria: string;
   id: string;
   linkedRequirement: string;
@@ -219,8 +223,8 @@ function buildContractBdd(fixture: (typeof defaultFixtures)[number]) {
 function createDefaultContract(index = 1): ApiContract {
   return {
     acceptanceCriteria: "Given valid and invalid customer order requests, the API must return documented outcomes for 200, 201, 400, and 401.",
-    id: index === 1 ? "customer-order-api" : `contract-${Date.now()}-${index}`,
-    linkedRequirement: "FR-002 / UC-002 Buy bundle",
+    id: crypto.randomUUID(),
+    linkedRequirement: "",
     method: "POST",
     mismatches: [],
     name: index === 1 ? "Customer Order API" : `New API Contract ${index}`,
@@ -232,8 +236,8 @@ function createDefaultContract(index = 1): ApiContract {
     prodBaseUrl: mockBaseUrl,
     prodCurl: seededCurl,
     prodOpenApi,
-    riskApprover: "Business Lead",
-    riskRationale: "Preprod and prod contract variance requires documented business acceptance before FRS approval.",
+    riskApprover: "",
+    riskRationale: "",
 	    testCases: defaultFixtures.map((fixture) => ({
 	      ...buildContractBdd(fixture),
 	      enabled: true,
@@ -246,21 +250,24 @@ function createDefaultContract(index = 1): ApiContract {
   };
 }
 
-function ApiContractWorkbench({ projectId }: { projectId: string }) {
-  const [contracts, setContracts] = useState<ApiContract[]>([createDefaultContract()]);
-  const [selectedContractId, setSelectedContractId] = useState(contracts[0].id);
+function ApiContractWorkbench({ projectId, canManage = true, roleLabel = "Functional Analyst" }: { projectId: string; canManage?: boolean; roleLabel?: string }) {
+  const [contracts, setContracts] = useState<ApiContract[]>([]);
+  const [selectedContractId, setSelectedContractId] = useState("");
   const [contractsLoaded, setContractsLoaded] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runnerError, setRunnerError] = useState("");
-  const autoRunRef = useRef(false);
+  const [activeTab, setActiveTab] = useState("Definition");
+  const [executionEnvironment, setExecutionEnvironment] = useState<EnvironmentKey>("preprod");
+  const [productionConfirmed, setProductionConfirmed] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const evidenceInputRef = useRef<HTMLInputElement>(null);
   const selectedContract = contracts.find((contract) => contract.id === selectedContractId) ?? contracts[0];
-  const gateState = getGateState(selectedContract);
+  const gateState = selectedContract ? getGateState(selectedContract) : undefined;
 
   useEffect(() => {
     let cancelled = false;
-    autoRunRef.current = false;
     setContractsLoaded(false);
+    setContracts([]);
 
     const loadContracts = async () => {
       try {
@@ -273,15 +280,23 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
           return;
         }
         const loaded = Array.isArray(result.contracts) ? (result.contracts as ApiContract[]) : [];
-        const nextContracts = loaded.length ? loaded : [createDefaultContract()];
+        const runsResponse = await fetch(`/api/projects/${projectId}/contracts/runs`);
+        const runsResult = await readJsonResponse(runsResponse);
+        if (cancelled) return;
+        const nextContracts = loaded.map((contract) => ({ ...contract, testCases: (contract.testCases ?? []).map((testCase) => {
+          const results: ContractTestCase["results"] = {};
+          for (const env of ["preprod", "prod"] as const) {
+            const run = (runsResult.runs ?? []).find((run: any) => run.contractId === contract.id && run.testCaseId === testCase.id && run.environment === env && run.fingerprint === contract.executionFingerprint);
+            if (run) results[env] = run.result;
+          }
+          return { ...testCase, results };
+        }) }));
         setContracts(nextContracts);
-        setSelectedContractId(nextContracts[0].id);
+        setSelectedContractId(nextContracts[0]?.id ?? "");
+        setDirty(false);
       } catch (error) {
         if (!cancelled) {
           setRunnerError(error instanceof Error ? error.message : "Could not load API contracts.");
-          const fallback = createDefaultContract();
-          setContracts([fallback]);
-          setSelectedContractId(fallback.id);
         }
       } finally {
         if (!cancelled) {
@@ -296,16 +311,8 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
     };
   }, [projectId]);
 
-  useEffect(() => {
-    if (!contractsLoaded || autoRunRef.current || !selectedContract) {
-      return;
-    }
-
-    autoRunRef.current = true;
-    void runAllTests(selectedContract);
-  }, [contractsLoaded, selectedContract?.id]);
-
   const updateSelectedContract = (patch: Partial<ApiContract>) => {
+    if (Object.keys(patch).some((key) => !["riskApprover", "riskRationale", "riskEvidence", "parityStatus"].includes(key))) setDirty(true);
     setContracts((current) =>
       current.map((contract) =>
         contract.id === selectedContract.id ? { ...contract, ...patch } : contract,
@@ -315,32 +322,25 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
 
   const addContract = () => {
     const contract = createDefaultContract(contracts.length + 1);
+    contract.name = "New API contract";
+    contract.preprodBaseUrl = "";
+    contract.prodBaseUrl = "";
+    contract.preprodCurl = "";
+    contract.prodCurl = "";
     setContracts((current) => [...current, contract]);
     setSelectedContractId(contract.id);
+    setDirty(true);
   };
 
-  const compareContract = async (contract: ApiContract) => {
-    const response = await fetch("/api/contracts/compare", {
-      body: JSON.stringify({
-        contract,
-        contractId: contract.id,
-        preprodOpenApi: contract.preprodOpenApi,
-        prodOpenApi: contract.prodOpenApi,
-        projectId,
-      }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
+  const saveContract = async () => {
+    const response = await fetch(`/api/projects/${projectId}/contracts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contract: selectedContract, actorRole: roleLabel }) });
     const result = await readJsonResponse(response);
-
-    if (!response.ok) {
-      throw new Error(result.error ?? "OpenAPI comparison failed.");
-    }
-
-    return {
-      mismatches: result.mismatches ?? [],
-      parityStatus: result.parityStatus as ParityStatus,
-    };
+    if (!response.ok) throw new Error(result.error ?? "Contract could not be saved.");
+    const stored = result.contract as ApiContract;
+    setContracts((current) => current.map((item) => item.id === selectedContract.id ? stored : item));
+    setSelectedContractId(stored.id);
+    setDirty(false);
+    return stored;
   };
 
   const runAllTests = async (contract = selectedContract) => {
@@ -351,7 +351,9 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
     setRunnerError("");
 
     try {
-      const compareResult = await compareContract(contract);
+      const saved = await saveContract();
+      contract = saved;
+      const compareResult = { parityStatus: saved.parityStatus, mismatches: saved.mismatches };
       const testCases: ContractTestCase[] = [];
 
       for (const testCase of contract.testCases) {
@@ -361,16 +363,13 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
         }
 
         const fixture = JSON.parse(testCase.fixtureJson);
-        const [preprodResult, prodResult] = await Promise.all([
-          runOneEnvironment(contract, testCase, fixture, "preprod"),
-          runOneEnvironment(contract, testCase, fixture, "prod"),
-        ]);
+        const result = await runOneEnvironment(contract, testCase, fixture, executionEnvironment, projectId, productionConfirmed);
 
         testCases.push({
           ...testCase,
           results: {
-            preprod: preprodResult,
-            prod: prodResult,
+            ...testCase.results,
+            [executionEnvironment]: result,
           },
         });
       }
@@ -421,6 +420,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
     });
     const result = await readJsonResponse(response);
 
+    if (!response.ok) { setRunnerError(result.error ?? "Evidence upload failed."); return; }
     updateSelectedContract({
       riskEvidence: {
         evidenceId: result.evidenceId ?? `risk-${Date.now()}`,
@@ -433,15 +433,27 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
     event.target.value = "";
   };
 
-  const acceptBusinessRisk = () => {
+  const acceptBusinessRisk = async () => {
     if (!selectedContract.riskEvidence || !selectedContract.riskApprover.trim() || !selectedContract.riskRationale.trim()) {
       setRunnerError("Risk acceptance requires evidence, approver, and rationale.");
       return;
     }
 
-    updateSelectedContract({ parityStatus: "risk accepted" });
-    setRunnerError("");
+    try {
+      if (dirty) throw new Error("Save and compare the contract before accepting risk.");
+      const response = await fetch(`/api/projects/${projectId}/contracts/${encodeURIComponent(selectedContract.id)}/risk-acceptance`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actorRole: roleLabel, approver: selectedContract.riskApprover, rationale: selectedContract.riskRationale, fingerprint: selectedContract.fingerprint }),
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) throw new Error(result.error ?? "Risk acceptance failed.");
+      setContracts((current) => current.map((item) => item.id === selectedContract.id ? { ...item, ...result.contract } : item));
+      setRunnerError("");
+    } catch (error) { setRunnerError(error instanceof Error ? error.message : "Risk acceptance failed."); }
   };
+
+  if (!contractsLoaded) return <p role="status">Loading contracts...</p>;
+  if (!selectedContract || !gateState) return <section className="workbench-empty"><h3>No API contracts yet</h3>{runnerError && <p role="alert">{runnerError}</p>}<button type="button" onClick={addContract} disabled={!canManage}><Plus size={16} /> Add contract</button></section>;
 
   return (
     <section className="api-contract-workbench" aria-label="API contract testing workbench">
@@ -449,10 +461,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
         <div>
           <span className="mini-label">FA API Contract Testing</span>
           <h3>Contract parity, curl execution, and acceptance evidence</h3>
-          <p>
-            Contracts are compared across preprod and prod. Default JSON fixtures auto-test 200, 201,
-            400, and 401 outcomes against the configured curls.
-          </p>
+          <span role="status">{dirty ? "Unsaved changes" : `Saved revision ${selectedContract.revision ?? 1}`}</span>
         </div>
         <div className={`contract-gate ${gateState.tone}`}>
           {gateState.icon}
@@ -460,6 +469,14 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
           <span>{gateState.detail}</span>
         </div>
       </div>
+
+      <div className="object-toolbar">
+        <div role="tablist" aria-label="Contract workspace">
+          {["Definition", "Tests", "Risk"].map((tab) => <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} onClick={() => setActiveTab(tab)}>{tab}</button>)}
+        </div>
+        <button type="button" disabled={!canManage || isRunning} onClick={() => void saveContract().catch((error) => setRunnerError(error.message))}><Save size={16} /> Save and compare</button>
+      </div>
+      {runnerError && <p className="contract-error" role="alert">{runnerError}</p>}
 
       <div className="api-contract-layout">
         <aside className="contract-list-panel">
@@ -471,6 +488,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
             <button
               key={contract.id}
               className={contract.id === selectedContract.id ? "selected" : ""}
+              disabled={dirty && contract.id !== selectedContract.id}
               type="button"
               onClick={() => setSelectedContractId(contract.id)}
             >
@@ -481,13 +499,14 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
               <em>{contract.parityStatus}</em>
             </button>
           ))}
-          <button className="add-contract-button" type="button" onClick={addContract}>
+          <button className="add-contract-button" type="button" onClick={addContract} disabled={!canManage || dirty}>
             <Plus size={16} aria-hidden="true" />
             Add contract
           </button>
         </aside>
 
         <div className="contract-main-panel">
+          <fieldset disabled={!canManage || isRunning} className="unframed-fieldset" hidden={activeTab !== "Definition"}>
           <section className="contract-panel contract-definition-grid">
             <div>
               <span className="mini-label">Contract</span>
@@ -552,12 +571,15 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
             />
           </section>
 
-          <section className="contract-panel test-run-toolbar">
+          </fieldset>
+          <section className="contract-panel test-run-toolbar" hidden={activeTab !== "Tests"}>
             <div>
               <span className="mini-label">Auto Test Cases</span>
               <h3>200, 201, 400, and 401 curl validation</h3>
             </div>
-            <button type="button" onClick={() => runAllTests()} disabled={isRunning}>
+            <label>Environment<select value={executionEnvironment} onChange={(event) => { setExecutionEnvironment(event.target.value as EnvironmentKey); setProductionConfirmed(false); }}><option value="preprod">Preprod</option><option value="prod">Production</option></select></label>
+            {executionEnvironment === "prod" && <label><input type="checkbox" checked={productionConfirmed} onChange={(event) => setProductionConfirmed(event.target.checked)} /> I authorize these requests against production</label>}
+            <button type="button" onClick={() => runAllTests()} disabled={isRunning || !canManage || (executionEnvironment === "prod" && !productionConfirmed)}>
               {isRunning ? <RefreshCcw size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
               {isRunning ? "Running" : "Run all"}
             </button>
@@ -570,7 +592,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
             </div>
           )}
 
-          <div className="test-case-grid">
+          <fieldset disabled={!canManage || isRunning} className="unframed-fieldset" hidden={activeTab !== "Tests"}><div className="test-case-grid">
             {selectedContract.testCases.map((testCase) => (
               <section className="contract-panel test-case-card" key={testCase.id}>
                 <div className="test-case-heading">
@@ -607,9 +629,10 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
               </section>
             ))}
           </div>
+          </fieldset>
         </div>
 
-        <aside className="contract-risk-panel">
+        <aside className="contract-risk-panel" hidden={activeTab !== "Risk"}>
           <div className="section-title">
             <ShieldAlert size={16} aria-hidden="true" />
             Contract Governance
@@ -638,7 +661,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
               onChange={handleEvidenceUpload}
               type="file"
             />
-            <button type="button" onClick={() => evidenceInputRef.current?.click()}>
+            <button type="button" onClick={() => evidenceInputRef.current?.click()} disabled={!canManage || dirty}>
               <Upload size={16} aria-hidden="true" />
               Upload evidence
             </button>
@@ -662,7 +685,7 @@ function ApiContractWorkbench({ projectId }: { projectId: string }) {
                 onChange={(event) => updateSelectedContract({ riskRationale: event.target.value })}
               />
             </label>
-            <button type="button" onClick={acceptBusinessRisk} disabled={!selectedContract.riskEvidence}>
+            <button type="button" onClick={() => void acceptBusinessRisk()} disabled={!selectedContract.riskEvidence || dirty || !["Admin", "Business Lead"].includes(roleLabel)}>
               <BadgeCheck size={16} aria-hidden="true" />
               Accept business risk
             </button>
@@ -741,6 +764,8 @@ async function runOneEnvironment(
   testCase: ContractTestCase,
   fixture: unknown,
   environment: EnvironmentKey,
+  projectId: string,
+  confirmProduction: boolean,
 ) {
   const response = await fetch("/api/contracts/run", {
     body: JSON.stringify({
@@ -749,6 +774,8 @@ async function runOneEnvironment(
       curl: environment === "preprod" ? contract.preprodCurl : contract.prodCurl,
       environment,
       fixture,
+      projectId,
+      confirmProduction,
       testCaseId: testCase.id,
     }),
     headers: { "Content-Type": "application/json" },

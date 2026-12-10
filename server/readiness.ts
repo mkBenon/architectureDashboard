@@ -1,5 +1,7 @@
 import {
   getProject,
+  getQaWorkbench,
+  listApiContractStates,
   listDocuments,
   listPendingActions,
   logicalArtifactId,
@@ -7,6 +9,9 @@ import {
 } from "./db.js";
 import { computeProjectFindings } from "./monitor.js";
 import type { SectionStatus, StageKey } from "./types.js";
+import { validateDocumentGate } from "./governance.js";
+import { listRequirementRecords } from "./requirements-store.js";
+import { listArchitectureViews } from "./architecture-views.js";
 
 // Project readiness: one server-derived answer to "where does each stage
 // stand and what is blocking it". The UI must never invent stage status from
@@ -50,6 +55,9 @@ export function computeProjectReadiness(db: WorkbenchDb, projectId: string, now:
   const docStageByLogicalId = new Map(documents.map((document) => [logicalArtifactId(document.id), document.stageKey]));
   const pendingActions = listPendingActions(db, projectId);
   const findings = computeProjectFindings(db, projectId, now);
+  const requirements = listRequirementRecords(db, projectId), views = listArchitectureViews(db, projectId);
+  const qa = getQaWorkbench(db, projectId), contracts = listApiContractStates(db, projectId);
+  const hasDomainWork = (key: string) => key === "qa-assurance" ? qa.testCases.length > 0 : key === "api-contracts" ? contracts.length > 0 : key === "hla-pack" ? views.length > 0 : requirements.some(record => key === "brs" ? record.kind === "business" : key === "frs" && record.kind !== "business");
 
   const stages = {} as Record<StageKey, StageReadiness>;
   for (const stageKey of STAGE_KEYS) {
@@ -85,6 +93,14 @@ export function computeProjectReadiness(db: WorkbenchDb, projectId: string, now:
       });
     }
 
+    const stageDocuments = documents.filter(document => document.stageKey === stageKey);
+    const artifactActivity = stageDocuments.some(document => hasDomainWork(logicalArtifactId(document.id)));
+    for (const document of stageDocuments.filter(document => document.sections.some(section => sectionHasContent(section.body)) || hasDomainWork(logicalArtifactId(document.id)))) {
+      for (const reason of validateDocumentGate(db, document.id).reasons) {
+        blockers.push({ kind: "document_gate", documentId: document.id, sectionId: document.sections.find(section => reason.includes(section.title))?.id ?? document.sections[0]?.id, message: `${document.type}: ${reason}`, severity: "warning" });
+      }
+    }
+
     stages[stageKey] = {
       approvedSectionCount: approvedSections.length,
       blockers,
@@ -101,6 +117,7 @@ export function computeProjectReadiness(db: WorkbenchDb, projectId: string, now:
         reviewedOrApprovedSections: sections.filter((section) => REVIEWED_STATUSES.has(section.status)).length,
         sections: sections.length,
         sectionsWithContent: sectionsWithContent.length,
+        artifactActivity,
       }),
     };
   }
@@ -116,6 +133,7 @@ function deriveStageStatus({
   reviewedOrApprovedSections,
   sections,
   sectionsWithContent,
+  artifactActivity,
 }: {
   approvedSections: number;
   blockers: StageReadinessBlocker[];
@@ -124,8 +142,9 @@ function deriveStageStatus({
   reviewedOrApprovedSections: number;
   sections: number;
   sectionsWithContent: number;
+  artifactActivity: boolean;
 }): StageReadinessStatus {
-  if (sectionsWithContent === 0 && pendingActions === 0 && !clarificationPending) {
+  if (sectionsWithContent === 0 && !artifactActivity && pendingActions === 0 && !clarificationPending) {
     return "not_started";
   }
   if (clarificationPending || blockers.some((blocker) => blocker.severity !== "info")) {

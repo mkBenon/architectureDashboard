@@ -1022,3 +1022,28 @@ function jsonResponse(status, body, headers = {}) {
     text: async () => JSON.stringify(body),
   };
 }
+
+it("maps structured requirements and criteria once and resolves scoped document wiki links", () => {
+  const scoped = {
+    ...snapshot,
+    documents: snapshot.documents.map(document => ({ ...document, id: `project-a::${document.id}` })),
+    requirementRecords: [
+      { id: "business-record", key: "BR-001", kind: "business", title: "Make prices clear", outcome: "Customers see the total.", owner: "Business owner", priority: "High", status: "approved", revision: 1 },
+      { id: "functional-record", key: "FR-001", kind: "functional", title: "Display the total", outcome: "The checkout includes taxes.", parentId: "business-record", owner: "FA", priority: "High", status: "approved", revision: 2 },
+    ],
+    acceptanceCriteria: [{ id: "criterion", key: "AC-001", requirementId: "functional-record", title: "Checkout total", given: "a selected offer", when: "checkout opens", then: "the complete total is displayed" }],
+  };
+  const mapping = buildBoardWorkItems(scoped);
+  const functional = mapping.workItems.find(item => item.temporaryId === "story-requirement-functional-record");
+  assert.ok(functional);
+  assert.ok(functional.tags.includes("AC-001"));
+  assert.match(functional.description, /Given a selected offer/);
+  assert.match(functional.description, /Business source: BR-001/);
+  assert.ok(functional.wikiUrl?.includes("Business%2FFRS"));
+  assert.equal(mapping.workItems.filter(item => item.title.startsWith("FR-001 ")).length, 1);
+});
+
+it("does not fabricate a contract story for projects without saved contracts", () => {
+  const mapping = buildBoardWorkItems({ documents: [], apiContracts: [] });
+  assert.ok(!mapping.workItems.some(item => item.temporaryId.startsWith("story-contract-")));
+});

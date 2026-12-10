@@ -11,9 +11,11 @@ test.afterEach(async ({ page }) => {
   }
 });
 
-test("shows a role-led home after changing role", async ({ page }) => {
+test("changing role preserves work until My work is opened", async ({ page }) => {
   await page.goto(projectRoute);
   await page.getByRole("combobox", { name: "Current role" }).first().selectOption({ label: "QA Lead" });
+  await expect(page.getByRole("heading", { name: "Standards Setup", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "My work", exact: true }).click();
   await expect(page.getByRole("region", { name: "My work", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Quality approval" })).toBeVisible();
   await expect(page.getByText("Next best action")).toBeVisible();
@@ -24,7 +26,7 @@ test("limits section approval controls to authorized roles", async ({ page }) =>
   await page.getByRole("combobox", { name: "Current role" }).first().selectOption({ label: "Business Owner" });
   await page.getByRole("navigation", { name: "Workflow stages" }).getByRole("button", { name: /^Business Requirements BRS/ }).click();
   await expect(page.getByRole("button", { name: "Draft", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approved", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve revision", exact: true })).toHaveCount(0);
 });
 
 test("keeps QA read-only for a business owner and guides an empty QA case", async ({ page }) => {

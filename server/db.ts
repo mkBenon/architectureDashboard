@@ -1,4 +1,8 @@
 import Database from "better-sqlite3";
+import { applyHarnessChangeSet } from "./harness/changeset.js";
+import { getTemplateContext, getTemplate } from "./template-library.js";
+import { listCriterionRecords, listRequirementRecords } from "./requirements-store.js";
+import { getActiveStandardsPolicy } from "./standards-policies.js";
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -63,6 +67,7 @@ export type WorkbenchDocument = Omit<DocumentSeed, "sections"> & {
     badges: string[];
     body: string[];
     id: string;
+    revision: number;
     sync?: SectionSyncMetadata;
     status: SectionStatus;
     title: string;
@@ -71,6 +76,7 @@ export type WorkbenchDocument = Omit<DocumentSeed, "sections"> & {
 };
 
 export type SectionSyncMetadata = {
+  approvedRevision?: number;
   adoPageId?: string;
   adoPageRestUrl?: string;
   adoPageWebUrl?: string;
@@ -80,7 +86,7 @@ export type SectionSyncMetadata = {
   etag?: string;
   lastPushedAt?: string;
   remoteUrl?: string;
-  syncStatus: "not posted" | "posted" | "post failed" | "remote updated";
+  syncStatus: "not posted" | "posted" | "post failed" | "remote updated" | "local changes";
 };
 
 export type AdoRemoteRef = {
@@ -136,6 +142,7 @@ export type QaTestDataSet = {
 };
 
 export type QaTestRun = {
+  caseRevision: number;
   actualResult: string;
   createdAt: string;
   durationMs?: number;
@@ -164,6 +171,10 @@ export type QaTestEvidence = {
 };
 
 export type QaDefect = {
+  owner?: string;
+  notes?: string;
+  resolution?: string;
+  retestRunId?: string;
   adoBugId?: string;
   adoBugWebUrl?: string;
   createdAt: string;
@@ -237,6 +248,9 @@ export type QaPlaywrightWorkbench = {
 };
 
 export type QaTestCase = {
+  acceptanceCriterionId?: string;
+  sourceVersion?: string;
+  revision: number;
   adoTestCaseId?: string;
   adoTestCaseWebUrl?: string;
   bddGiven: string;
@@ -260,8 +274,12 @@ export type QaTestCase = {
 };
 
 export type QaCoverageRow = {
+  acceptanceCriterionId?: string;
+  acceptanceCriterionKey?: string;
+  sourceStale?: boolean;
+  sourceApproved?: boolean;
   acceptanceCriteria: string;
-  apiEvidenceStatus: "covered" | "missing" | "risk accepted";
+  apiEvidenceStatus: "covered" | "missing" | "risk accepted" | "not linked";
   coverageStatus: "covered" | "missing" | "blocked";
   defectStatus: "clear" | "open" | "risk accepted";
   requirementId: string;
@@ -271,6 +289,7 @@ export type QaCoverageRow = {
 };
 
 export type QaWorkbench = {
+  criteria: ReturnType<typeof listCriterionRecords>;
   coverageRows: QaCoverageRow[];
   defects: QaDefect[];
   evidence: QaTestEvidence[];
@@ -503,13 +522,22 @@ export function createDatabase(databaseUrl = process.env.DATABASE_URL ?? "file:.
   const db = new Database(databasePath) as WorkbenchDb;
   db.path = databasePath;
   db.pragma("foreign_keys = ON");
-  migrate(db);
-  seedDefaultProject(db);
-  ensureGlobalStandardsBaseline(db);
-  reconcileSeedDocuments(db);
-  reconcileSeedReferenceMetadata(db);
-  reconcileSeedQaArtifacts(db);
-  return db;
+  try {
+    // API and worker can start together. Acquire the write lock before reading
+    // migration/seed state so another initializer cannot invalidate that snapshot.
+    db.transaction(() => {
+      migrate(db);
+      seedDefaultProject(db);
+      ensureGlobalStandardsBaseline(db);
+      reconcileSeedDocuments(db);
+      reconcileSeedReferenceMetadata(db);
+      reconcileSeedQaArtifacts(db);
+    }).immediate();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function closeDatabase(db: WorkbenchDb) {
@@ -533,6 +561,9 @@ export function logicalArtifactId(id: string) {
 
 function scopedProjectArtifactId(projectId: string, id: string) {
   if (projectId === projectSeed.id || projectId === GLOBAL_STANDARDS_SCOPE_ID || id.includes("::")) {
+    if (id.includes("::") && !id.startsWith(`${projectId}::`)) {
+      throw new HttpError(400, "Artifact ID does not belong to the active project.");
+    }
     return id;
   }
   return `${projectId}::${id}`;
@@ -559,7 +590,7 @@ export function listProjects(db: WorkbenchDb) {
     .all(GLOBAL_STANDARDS_SCOPE_ID) as Array<Record<string, unknown>>;
 }
 
-export function createProject(db: WorkbenchDb, name: string) {
+export function createProject(db: WorkbenchDb, name: string, mode: "blank" | "demo" = "blank") {
   const now = new Date().toISOString();
   const id = randomUUID();
   const insert = db.prepare(
@@ -568,8 +599,15 @@ export function createProject(db: WorkbenchDb, name: string) {
   );
   const tx = db.transaction(() => {
     insert.run(id, name.trim() || "New Architecture Workbench Project", "Functional Analyst", now, now);
-    insertSeedDocuments(db, id, projectDocumentSeeds, now);
-    insertSeedTraceabilityLinks(db, id);
+    const seeds = mode === "demo" ? projectDocumentSeeds : projectDocumentSeeds.map((document) => ({
+      ...document,
+      comments: [],
+      traceability: [],
+      qualityChecks: document.qualityChecks.map((check) => ({ ...check, state: "open" as const })),
+      sections: document.sections.map((section) => ({ ...section, body: [], badges: [], status: "Draft" as const })),
+    }));
+    insertSeedDocuments(db, id, seeds, now);
+    if (mode === "demo") insertSeedTraceabilityLinks(db, id);
     // New projects start with an empty QA workbench; demo QA artifacts (bundle
     // purchase scenarios, the seeded parity defect) belong to the default demo
     // workspace only. "Generate from FRS" builds the real coverage.
@@ -828,6 +866,9 @@ export function clearProjectStageContent(
     throw new HttpError(400, "The global standards scope cannot be cleared this way.");
   }
   getProject(db, projectId);
+  if (db.prepare("select name from sqlite_master where name='harness_runs'").get() && db.prepare("select id from harness_runs where project_id=? and status not in ('completed','failed','cancelled') limit 1").get(projectId)) {
+    throw new HttpError(409, "Cancel active harness tasks before clearing their source artifacts.");
+  }
   const downstreamStages = new Set<StageKey>(["business", "hla", "quality"]);
   const resetStages = stages.filter((stage) => downstreamStages.has(stage));
   if (!resetStages.length) {
@@ -1011,6 +1052,9 @@ export function clearProjectStageContent(
 
     db.prepare("delete from api_contracts where project_id = ?").run(projectId);
     db.prepare("delete from traceability_links where project_id = ?").run(projectId);
+    db.prepare("delete from qa_signoffs where project_id = ?").run(projectId);
+    if (db.prepare("select name from sqlite_master where type = 'table' and name = 'architecture_views'").get()) db.prepare("delete from architecture_views where project_id = ?").run(projectId);
+    if (db.prepare("select name from sqlite_master where type = 'table' and name = 'requirement_records'").get()) db.prepare("delete from requirement_records where project_id = ?").run(projectId);
     db.prepare("delete from test_evidence where project_id = ?").run(projectId);
     db.prepare("delete from test_runs where project_id = ?").run(projectId);
     db.prepare("delete from defects where project_id = ?").run(projectId);
@@ -1213,6 +1257,7 @@ export function listDocuments(db: WorkbenchDb, projectId: string): WorkbenchDocu
       badges: parseJson<string[]>(section.badges_json, []),
       body: parseJson<string[]>(section.body_json, []),
       id: String(section.id),
+      revision: Number(section.revision ?? 1),
       status: section.status as SectionStatus,
       sync: getSectionSyncMetadata(db, String(document.id), String(section.id)),
       title: String(section.title),
@@ -1415,6 +1460,7 @@ export function getSection(db: WorkbenchDb, documentId: string, sectionId: strin
     body: parseJson<string[]>(row.body_json, []),
     documentId,
     id: sectionId,
+    revision: Number(row.revision ?? 1),
     status: row.status as SectionStatus,
     sync: getSectionSyncMetadata(db, documentId, sectionId),
     title: String(row.title),
@@ -1430,14 +1476,26 @@ export function patchSection(
   actorRole = "Functional Analyst",
   eventType: SectionVersion["eventType"] = "edit",
   summary = "Section text updated.",
+  expectedRevision?: number,
+  forceRevision = false,
 ) {
-  getSection(db, documentId, sectionId);
+  const current = getSection(db, documentId, sectionId);
+  if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+    throw new HttpError(409, "This section changed since it was loaded. Reload the saved revision before retrying your edit.");
+  }
+  if (!forceRevision && JSON.stringify(current.body) === JSON.stringify(body)) return current;
   const now = new Date().toISOString();
-  db.prepare(
+  const result = db.prepare(
     `update document_sections
-     set body_json = ?, updated_at = ?
-     where document_id = ? and id = ?`,
-  ).run(json(body), now, documentId, sectionId);
+     set body_json = ?, updated_at = ?, revision = revision + 1,
+         status = case when status in ('Approved', 'Reviewed') then 'Draft' else status end
+     where document_id = ? and id = ? and revision = ?`,
+  ).run(json(body), now, documentId, sectionId, current.revision);
+  if (!result.changes) throw new HttpError(409, "The section was changed by another editor. Reload before saving.");
+  setSectionSyncMetadata(db, documentId, sectionId, {
+    approvedAt: undefined, approvedBy: undefined, approvedRevision: undefined,
+    syncStatus: current.sync.lastPushedAt ? "local changes" : "not posted",
+  });
   const document = getDocument(db, documentId);
   const updatedSection = getSection(db, documentId, sectionId);
   createSectionVersion(db, {
@@ -1504,13 +1562,16 @@ export function setSectionStatus(
   status: SectionStatus,
   actorRole = "Functional Analyst",
 ) {
-  getSection(db, documentId, sectionId);
+  const previous = getSection(db, documentId, sectionId);
   const now = new Date().toISOString();
   db.prepare(
     `update document_sections
      set status = ?, updated_at = ?
      where document_id = ? and id = ?`,
   ).run(status, now, documentId, sectionId);
+  if (previous.status === "Approved" && status !== "Approved") {
+    setSectionSyncMetadata(db, documentId, sectionId, { approvedAt: undefined, approvedBy: undefined, approvedRevision: undefined, syncStatus: previous.sync.lastPushedAt ? "local changes" : "not posted" });
+  }
   const document = getDocument(db, documentId);
   const updatedSection = getSection(db, documentId, sectionId);
   createSectionVersion(db, {
@@ -1650,7 +1711,7 @@ export function insertProposedAction(
 ): ProposedAction {
   const now = new Date().toISOString();
   const id = randomUUID();
-  const enrichedPayload =
+  let enrichedPayload =
     type === "replace_section_body" || type === "append_section_paragraph"
       ? markPayloadDocumentReadiness(payload, {
           documentId: payload.documentId ?? payload.targetDocumentId,
@@ -1658,11 +1719,22 @@ export function insertProposedAction(
           sectionTitle: payload.sectionTitle,
         })
       : payload;
+  const targetDocumentId = payload.documentId ?? payload.targetDocumentId;
+  const targetSectionId = payload.sectionId ?? payload.targetSectionId;
+  if (targetDocumentId && targetSectionId && (type === "replace_section_body" || type === "append_section_paragraph")) {
+    const templateContext = getTemplateContext(db, targetDocumentId, targetSectionId);
+    if (templateContext && !payload.templateSource) {
+      const template = getTemplate(db, templateContext.selection.templateVersionId);
+      enrichedPayload = { ...enrichedPayload, expectedRevision: payload.expectedRevision ?? templateContext.targetRevision,
+        templateSource: { templateVersionId: template.id, templateId: template.templateId, version: template.version, checksum: template.checksum } };
+    }
+  }
   db.prepare(
     `insert into proposed_actions
       (id, project_id, session_id, message_id, type, title, rationale, payload_json, status, created_at)
      values (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
   ).run(id, projectId, sessionId, messageId ?? null, type, title, rationale, json(enrichedPayload), now);
+  if (enrichedPayload.templateSource) createAuditEvent(db, { action: "template.draft.proposed", actorRole: "Agent", projectId, targetType: "proposed_action", targetId: id, details: { ...enrichedPayload.templateSource, documentId: targetDocumentId, sectionId: targetSectionId, expectedRevision: enrichedPayload.expectedRevision } });
   const action: ProposedAction = {
     createdAt: now,
     id,
@@ -1825,10 +1897,11 @@ export function applyProposedAction(
   db: WorkbenchDb,
   actionId: string,
   actorRole = "Functional Analyst",
-  target?: { documentId?: string; sectionId?: string },
+  target?: { documentId?: string; sectionId?: string; expectedReviewRevision?: number },
 ) {
   const action = getProposedAction(db, actionId);
 
+  if (action.type === "apply_artifact_change_set") return applyHarnessChangeSet(db, actionId, actorRole);
   if (action.status !== "pending") {
     throw new HttpError(409, "Action is no longer pending.");
   }
@@ -1881,6 +1954,13 @@ export function applyProposedAction(
 
     if (action.type === "replace_section_body" || action.type === "append_section_paragraph") {
       const current = getSection(db, documentId, sectionId);
+      if (target?.expectedReviewRevision !== undefined && target.expectedReviewRevision !== current.revision) {
+        throw new HttpError(409, "The saved section changed since you reviewed the diff. Reopen the review before applying.");
+      }
+      if (action.payload.expectedRevision !== undefined && current.revision !== action.payload.expectedRevision) {
+        throw new HttpError(409, "This section changed after the proposal was prepared. Compare the saved text with the proposal and request an updated draft before applying.");
+      }
+      if (action.payload.templateSource && current.status === "Approved") throw new HttpError(409, "Reopen this approved section as Draft before applying a template proposal.");
       const policy = evaluateAgentActionPolicy({
         actionType: action.type,
         autonomyLevel: getAutonomyLevel(),
@@ -1910,10 +1990,11 @@ export function applyProposedAction(
         body,
         actorRole,
         "ai_apply",
-        `Applied assistant proposal: ${action.title}`,
+        `Applied assistant proposal: ${action.title}${action.payload.templateSource ? ` [${action.payload.templateSource.templateId}@${action.payload.templateSource.version}]` : ""}`,
+        action.payload.expectedRevision ?? target?.expectedReviewRevision,
       );
       if (resolvedPayload.status) {
-        updatedSection = setSectionStatus(db, documentId, sectionId, resolvedPayload.status, actorRole);
+        updatedSection = setSectionStatus(db, documentId, sectionId, resolvedPayload.status === "Draft" ? "Draft" : "AI-generated", actorRole);
       }
     }
     updatedVisuals = createSectionVisualsFromDrafts(db, documentId, sectionId, resolvedPayload.visualDrafts ?? []);
@@ -1967,7 +2048,7 @@ export function applyProposedAction(
   createAuditEvent(db, {
     action: "chat.action.applied",
     actorRole,
-    details: { actionTitle: action.title, actionType: action.type },
+    details: { actionTitle: action.title, actionType: action.type, templateSource: action.payload.templateSource },
     projectId: String(action.projectId),
     targetId: actionId,
     targetType: "proposed_action",
@@ -1990,7 +2071,7 @@ export async function applyProposedActionAndRenderVisuals(
   db: WorkbenchDb,
   actionId: string,
   actorRole = "Functional Analyst",
-  target?: { documentId?: string; sectionId?: string },
+  target?: { documentId?: string; sectionId?: string; expectedReviewRevision?: number },
 ) {
   const result = applyProposedAction(db, actionId, actorRole, target);
   if (!result.updatedVisuals.length) {
@@ -2025,6 +2106,7 @@ function getChatSessionTarget(db: WorkbenchDb, sessionId?: string) {
 
 export function rejectProposedAction(db: WorkbenchDb, actionId: string, actorRole = "Functional Analyst") {
   const action = getProposedAction(db, actionId);
+  if(action.payload.harnessSource && action.status!=="pending")throw new HttpError(409,"Only pending harness changes may be rejected. Applied artifact history is preserved.");
   const now = new Date().toISOString();
   db.prepare("update proposed_actions set status = 'rejected', applied_at = ? where id = ?").run(now, actionId);
   createAuditEvent(db, {
@@ -2334,6 +2416,7 @@ export function createStandardsDocument(
 }
 
 export function getStandardsDocument(db: WorkbenchDb, standardsDocumentId: string): StandardsDocument {
+  assertLegacyStandardsReference(db, standardsDocumentId);
   const row = db
     .prepare(
       `select sd.*, u.original_name, u.mime_type, u.size, u.local_path
@@ -2351,6 +2434,7 @@ export function getStandardsDocument(db: WorkbenchDb, standardsDocumentId: strin
 }
 
 export function getStandardsDocumentFile(db: WorkbenchDb, standardsDocumentId: string) {
+  assertLegacyStandardsReference(db, standardsDocumentId);
   const row = db
     .prepare(
       `select sd.*, u.original_name, u.mime_type, u.size, u.local_path
@@ -2459,6 +2543,12 @@ export function deleteStandardsDocument(db: WorkbenchDb, standardsDocumentId: st
   return { deleted: true, id: standardsDocumentId };
 }
 
+function assertLegacyStandardsReference(db: WorkbenchDb, id: string) {
+  if (db.prepare("select name from sqlite_master where type = 'table' and name = 'template_versions'").get() && db.prepare("select id from template_versions where id = ?").get(id)) {
+    throw new HttpError(409, "Managed template versions cannot be replaced or deleted through reference-file endpoints. Import a new draft version or retire the existing version.");
+  }
+}
+
 export function createSectionVisual(
   db: WorkbenchDb,
   {
@@ -2483,6 +2573,9 @@ export function createSectionVisual(
   const now = new Date().toISOString();
   const id = randomUUID();
   const upload = uploadId ? getUpload(db, uploadId) : undefined;
+  if (upload && String(upload.project_id) !== projectId) throw new HttpError(400, "The image belongs to another project.");
+  if (normalizedKind === "image" && (!upload || !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(String(upload.mime_type)))) throw new HttpError(400, "Choose an uploaded PNG, JPEG, WebP or GIF image from this project.");
+  if (normalizedKind !== "image" && !sourceText?.trim()) throw new HttpError(400, "Diagram source is required.");
   const localPath =
     normalizedKind === "image" && upload && typeof upload.local_path === "string"
       ? upload.local_path
@@ -2526,7 +2619,7 @@ export function createSectionVisual(
     targetId: id,
     targetType: "section_visual",
   });
-
+  patchSection(db, documentId, sectionId, getSection(db, documentId, sectionId).body, "Functional Analyst", "edit", "Visual added.", undefined, true);
   return getSectionVisual(db, id);
 }
 
@@ -2564,6 +2657,13 @@ export function updateSectionVisual(
 ) {
   const current = getSectionVisual(db, visualId);
   const now = new Date().toISOString();
+  const contentChanged = ["title", "altText", "placement", "paragraphIndex", "sourceText", "uploadId"].some(key => key in patch && patch[key as keyof typeof patch] !== current[key as keyof SectionVisual]);
+  if (patch.uploadId && patch.uploadId !== current.uploadId) throw new HttpError(400, "Add a new image visual to replace the uploaded file.");
+  if (current.kind !== "image" && patch.sourceText !== undefined && !patch.sourceText.trim()) throw new HttpError(400, "Diagram source is required.");
+  if (contentChanged && current.kind === "plantuml" && patch.sourceText !== undefined && patch.sourceText !== current.sourceText) {
+    patch.renderStatus = "render-required";
+    db.prepare("update section_visuals set local_path = null, render_mime_type = null, ado_attachment_path = null, ado_attachment_url = null where id = ?").run(visualId);
+  }
   db.prepare(
     `update section_visuals
      set title = coalesce(?, title),
@@ -2598,12 +2698,14 @@ export function updateSectionVisual(
     targetId: visualId,
     targetType: "section_visual",
   });
+  if (contentChanged) patchSection(db, current.documentId, current.sectionId, getSection(db, current.documentId, current.sectionId).body, "Functional Analyst", "edit", "Visual updated.", undefined, true);
   return getSectionVisual(db, visualId);
 }
 
 export function deleteSectionVisual(db: WorkbenchDb, visualId: string) {
   const current = getSectionVisual(db, visualId);
   db.prepare("delete from section_visuals where id = ?").run(visualId);
+  patchSection(db, current.documentId, current.sectionId, getSection(db, current.documentId, current.sectionId).body, "Functional Analyst", "edit", "Visual removed.", undefined, true);
   createAuditEvent(db, {
     action: "section.visual.deleted",
     actorRole: "Functional Analyst",
@@ -2891,11 +2993,16 @@ export function upsertApiContractState(
     riskAccepted?: boolean;
   },
 ) {
+  getProject(db, projectId);
+  id = scopedProjectArtifactId(projectId, id);
+  const owner = db.prepare("select project_id from api_contracts where id = ?").get(id) as { project_id: string } | undefined;
+  if (owner && owner.project_id !== projectId) throw new HttpError(409, "Contract belongs to another project.");
   const now = new Date().toISOString();
   db.prepare(
     `insert into api_contracts (id, project_id, name, parity_status, risk_accepted, data_json, updated_at)
      values (?, ?, ?, ?, ?, ?, ?)
      on conflict(id) do update set
+       name = excluded.name,
        parity_status = excluded.parity_status,
        risk_accepted = excluded.risk_accepted,
        data_json = excluded.data_json,
@@ -2920,6 +3027,7 @@ export function listApiContractStates(db: WorkbenchDb, projectId: string) {
 }
 
 export function getApiContractState(db: WorkbenchDb, projectId: string, contractId: string) {
+  contractId = scopedProjectArtifactId(projectId, contractId);
   const row = db
     .prepare("select * from api_contracts where project_id = ? and id = ?")
     .get(projectId, contractId) as Record<string, unknown> | undefined;
@@ -2945,6 +3053,7 @@ export function getQaWorkbench(db: WorkbenchDb, projectId: string): QaWorkbench 
   const defects = testCases.flatMap((testCase) => testCase.defects);
   const coverageRows = buildQaCoverageRows(db, projectId, scenarios, testCases, defects);
   return {
+    criteria: listCriterionRecords(db, projectId),
     coverageRows,
     defects,
     evidence,
@@ -3246,6 +3355,7 @@ export function attachQaAutomationRunToEvidence(
   db: WorkbenchDb,
   runId: string,
   input: {
+    actorRole?: string;
     actualResult?: string;
     environment?: string;
     fileName?: string;
@@ -3288,59 +3398,42 @@ export function generateQaFromRequirements(
   projectId: string,
   actorRole = "Functional Analyst",
 ): QaWorkbench {
-  const requirements = extractFunctionalRequirements(db, projectId);
+  const requirements = extractFunctionalRequirements(db, projectId).filter(source => !source.sourceVersion || source.criterionId);
   const now = new Date().toISOString();
   const scenarioInsert = db.prepare(
     `insert into test_scenarios
       (id, project_id, requirement_id, title, description, priority, coverage_status, bdd_feature, bdd_rule, bdd_tags_json, created_at, updated_at)
      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict(id) do update set
-       title = excluded.title,
-       description = excluded.description,
-       coverage_status = excluded.coverage_status,
-       bdd_feature = excluded.bdd_feature,
-       bdd_rule = excluded.bdd_rule,
-       bdd_tags_json = excluded.bdd_tags_json,
-       updated_at = excluded.updated_at`,
+       id = test_scenarios.id`,
   );
   const caseInsert = db.prepare(
     `insert into test_cases
       (id, project_id, scenario_id, requirement_id, title, preconditions, expected_result, priority, status, bdd_given, bdd_when, bdd_then, bdd_tags_json, bdd_status, created_at, updated_at)
      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict(id) do update set
-       title = excluded.title,
-       preconditions = excluded.preconditions,
-       expected_result = excluded.expected_result,
-       priority = excluded.priority,
-       bdd_given = excluded.bdd_given,
-       bdd_when = excluded.bdd_when,
-       bdd_then = excluded.bdd_then,
-       bdd_tags_json = excluded.bdd_tags_json,
-       bdd_status = excluded.bdd_status,
-       updated_at = excluded.updated_at`,
+       id = test_cases.id`,
   );
   const stepInsert = db.prepare(
     `insert into test_steps (id, test_case_id, step_order, action, expected_result)
      values (?, ?, ?, ?, ?)
      on conflict(id) do update set
-       action = excluded.action,
-       expected_result = excluded.expected_result,
-       step_order = excluded.step_order`,
+       id = test_steps.id`,
   );
   const dataInsert = db.prepare(
     `insert into test_data_sets
       (id, project_id, test_case_id, name, data_json, classification, created_at, updated_at)
      values (?, ?, ?, ?, ?, ?, ?, ?)
      on conflict(id) do update set
-       data_json = excluded.data_json,
-       classification = excluded.classification,
-       updated_at = excluded.updated_at`,
+       id = test_data_sets.id`,
   );
 
   const tx = db.transaction(() => {
     for (const requirement of requirements) {
-      const scenarioId = `scenario-${slugifyId(requirement.id)}`;
-      const testCaseId = `tc-${slugifyId(requirement.id)}-happy-path`;
+      const sourceKey = `${slugifyId(requirement.id)}${requirement.criterionId ? `-${requirement.criterionId}` : ""}`;
+      const scenarioId = scopedProjectArtifactId(projectId, `scenario-${sourceKey}`);
+      const testCaseId = scopedProjectArtifactId(projectId, `tc-${sourceKey}-happy-path`);
+      const existingCase = db.prepare("select id from test_cases where id = ?").get(testCaseId);
       const bdd = buildBddDraftForRequirement(requirement, {
         scenarioId,
         testCaseId,
@@ -3351,7 +3444,7 @@ export function generateQaFromRequirements(
         requirement.id,
         cleanScenarioTitle(requirement.title, requirement.id),
         `Validate the customer and operations outcome for ${requirement.title.toLowerCase()}.`,
-        requirement.id === "FR-002" ? "High" : "Medium",
+        requirement.priority ?? "Medium",
         "covered",
         bdd.feature,
         bdd.rule,
@@ -3365,11 +3458,9 @@ export function generateQaFromRequirements(
         scenarioId,
         requirement.id,
         cleanScenarioTitle(requirement.title, requirement.id),
-        "Approved FRS requirement, acceptance criteria, API contract evidence where applicable, and valid synthetic test data are available.",
-        requirement.id === "FR-002"
-          ? "Bundle purchase returns a documented fulfilment outcome and API evidence can be traced to the acceptance criterion."
-          : "The user receives the documented successful outcome and the result is traceable to the acceptance criterion.",
-        requirement.id === "FR-002" ? "High" : "Medium",
+        bdd.given,
+        bdd.then,
+        requirement.priority ?? "Medium",
         "ready",
         bdd.given,
         bdd.when,
@@ -3379,19 +3470,20 @@ export function generateQaFromRequirements(
         now,
         now,
       );
+      if (!existingCase) db.prepare("update test_cases set acceptance_criterion_id = ?, source_version = ? where id = ?").run(requirement.criterionId ?? null, requirement.sourceVersion ?? null, testCaseId);
       stepInsert.run(
         `${testCaseId}-step-1`,
         testCaseId,
         1,
-        `Start the ${requirement.title.toLowerCase()} journey with a valid customer profile.`,
-        "The journey starts without validation or authorization errors.",
+        `Given ${bdd.given}`,
+        "The stated preconditions are established.",
       );
       stepInsert.run(
         `${testCaseId}-step-2`,
         testCaseId,
         2,
-        "Submit the request using the approved channel and integration contract.",
-        "The response matches the acceptance criteria and the evidence is captured.",
+        `When ${bdd.when}`,
+        `Then ${bdd.then}`,
       );
       dataInsert.run(
         `${testCaseId}-data-1`,
@@ -3401,8 +3493,8 @@ export function generateQaFromRequirements(
         json({
           channel: "MyMTN",
           customerId: `CUST-${requirement.id.replace(/\D+/g, "") || "001"}`,
-          expectedStatus: requirement.id === "FR-002" ? 201 : 200,
-          productOfferingId: requirement.id === "FR-002" ? "BUNDLE-1GB" : undefined,
+          requirementId: requirement.id,
+          reviewRequired: true,
         }),
         "Synthetic",
         now,
@@ -3411,8 +3503,8 @@ export function generateQaFromRequirements(
       upsertTraceabilityLink(db, projectId, {
         fromLabel: `${requirement.id} ${requirement.title}`,
         fromType: "FRS requirement",
-        id: `qa-${slugifyId(requirement.id)}-test-case`,
-        status: requirement.id === "FR-002" ? "blocked" : "complete",
+        id: `qa-${sourceKey}-test-case`,
+        status: "complete",
         toLabel: `TC-${requirement.id}: ${requirement.title}`,
         toType: "QA Test Case",
       });
@@ -3430,6 +3522,14 @@ export function generateQaFromRequirements(
   tx();
 
   return getQaWorkbench(db, projectId);
+}
+
+export function previewQaGeneration(db: WorkbenchDb, projectId: string) {
+  const requirements = extractFunctionalRequirements(db, projectId);
+  return {
+    sourceFingerprint: createHash("sha256").update(json(requirements)).digest("hex"),
+    drafts: requirements.filter(source => !source.sourceVersion || source.criterionId).map((requirement) => buildBddDraftForRequirement(requirement, {})),
+  };
 }
 
 export function generateBddFromRequirements(
@@ -3457,6 +3557,8 @@ export function createQaTestCase(
   getProject(db, projectId);
   const now = new Date().toISOString();
   const requirementId = input.requirementId?.trim() || "FR-NEW";
+  const source = input.acceptanceCriterionId ? extractFunctionalRequirements(db, projectId).find(item => item.criterionId === input.acceptanceCriterionId && item.id === requirementId) : undefined;
+  if (input.acceptanceCriterionId && !source) throw new HttpError(400, "Choose an acceptance criterion for this requirement in this project.");
   const rawScenarioId = input.scenarioId?.trim() || `scenario-${slugifyId(requirementId)}`;
   const scenarioId = scopedProjectArtifactId(projectId, rawScenarioId);
   const rawTestCaseId = input.id?.trim();
@@ -3478,7 +3580,8 @@ export function createQaTestCase(
     scenarioTitle: title,
     testCaseId: rawTestCaseId ? scopedProjectArtifactId(projectId, rawTestCaseId) : undefined,
   });
-  const scenario = db.prepare("select id from test_scenarios where project_id = ? and id = ?").get(projectId, scenarioId);
+  const scenario = db.prepare("select id, requirement_id from test_scenarios where project_id = ? and id = ?").get(projectId, scenarioId) as { id: string; requirement_id: string } | undefined;
+  if (scenario && scenario.requirement_id !== requirementId) throw new HttpError(400, "The selected scenario belongs to a different requirement.");
   if (!scenario) {
     db.prepare(
       `insert into test_scenarios
@@ -3521,6 +3624,7 @@ export function createQaTestCase(
     now,
     now,
   );
+  db.prepare("update test_cases set acceptance_criterion_id = ?, source_version = ? where id = ?").run(source?.criterionId ?? null, source?.sourceVersion ?? null, id);
   for (const [index, step] of (input.steps?.length ? input.steps : [{ action: "Execute the test case.", expectedResult: "Expected result is observed." }]).entries()) {
     db.prepare(
       `insert into test_steps (id, test_case_id, step_order, action, expected_result)
@@ -3563,10 +3667,33 @@ export function createQaTestCase(
 export function updateQaTestCase(
   db: WorkbenchDb,
   testCaseId: string,
-  patch: Partial<QaTestCase>,
+  patch: Partial<QaTestCase> & { expectedRevision?: number },
 ) {
   const current = getQaTestCase(db, testCaseId);
+  if (patch.expectedRevision !== undefined && patch.expectedRevision !== current.revision) throw new HttpError(409, "This test case changed. Reload before saving your revision.");
+  for (const key of ["title", "requirementId", "preconditions", "expectedResult", "bddGiven", "bddWhen", "bddThen"] as const) {
+    if (patch[key] !== undefined && typeof patch[key] !== "string") throw new HttpError(400, `${key} must be text.`);
+  }
+  if (patch.steps && (!Array.isArray(patch.steps) || !patch.steps.every(step => step && typeof step.action === "string" && typeof step.expectedResult === "string"))) throw new HttpError(400, "Steps must contain action and expectedResult text.");
+  if (patch.dataSets && (!Array.isArray(patch.dataSets) || !patch.dataSets.every(data => data && typeof data.name === "string" && data.data !== undefined))) throw new HttpError(400, "Data sets must contain a name and JSON data.");
   const now = new Date().toISOString();
+  const criterionId = patch.acceptanceCriterionId !== undefined ? patch.acceptanceCriterionId || undefined : current.acceptanceCriterionId;
+  const source = criterionId ? extractFunctionalRequirements(db, getQaTestCaseProjectId(db, testCaseId)).find(item => item.criterionId === criterionId && item.id === (patch.requirementId ?? current.requirementId)) : undefined;
+  if (criterionId && !source) throw new HttpError(400, "Choose an acceptance criterion for this requirement in this project.");
+  const contentChanged = source?.sourceVersion !== current.sourceVersion || ["title", "requirementId", "acceptanceCriterionId", "preconditions", "expectedResult", "bddGiven", "bddWhen", "bddThen", "steps", "dataSets"]
+    .some((key) => key in patch && JSON.stringify(patch[key as keyof QaTestCase]) !== JSON.stringify(current[key as keyof QaTestCase]));
+  return db.transaction(() => {
+  if (patch.requirementId && patch.requirementId !== current.requirementId) {
+    const projectId = getQaTestCaseProjectId(db, testCaseId);
+    let scenario = db.prepare("select id from test_scenarios where project_id = ? and requirement_id = ? order by id limit 1").get(projectId, patch.requirementId) as { id: string } | undefined;
+    if (!scenario) {
+      scenario = { id: scopedProjectArtifactId(projectId, `scenario-${randomUUID()}`) };
+      db.prepare("insert into test_scenarios (id, project_id, requirement_id, title, description, priority, coverage_status, bdd_feature, bdd_rule, bdd_tags_json, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 'covered', ?, '', '[]', ?, ?)")
+        .run(scenario.id, projectId, patch.requirementId, patch.title ?? current.title, "Test case source reassigned by its author.", patch.priority ?? current.priority, patch.title ?? current.title, now, now);
+    }
+    db.prepare("update test_cases set scenario_id = ? where id = ?").run(scenario.id, testCaseId);
+  }
+  db.prepare("update test_cases set acceptance_criterion_id = ?, source_version = ? where id = ?").run(source?.criterionId ?? null, source?.sourceVersion ?? null, testCaseId);
   db.prepare(
     `update test_cases
      set title = coalesce(?, title),
@@ -3579,22 +3706,39 @@ export function updateQaTestCase(
          bdd_then = coalesce(?, bdd_then),
          bdd_tags_json = coalesce(?, bdd_tags_json),
          bdd_status = coalesce(?, bdd_status),
-         updated_at = ?
+         requirement_id = coalesce(?, requirement_id), updated_at = ?, revision = revision + ?
      where id = ?`,
   ).run(
     patch.title?.trim() || null,
     patch.preconditions?.trim() || null,
     patch.expectedResult?.trim() || null,
     patch.priority ? normalizeQaPriority(patch.priority) : null,
-    patch.status ? normalizeTestCaseStatus(patch.status) : null,
+    contentChanged ? "ready" : patch.status ? normalizeTestCaseStatus(patch.status) : null,
     patch.bddGiven?.trim() || null,
     patch.bddWhen?.trim() || null,
     patch.bddThen?.trim() || null,
     patch.bddTags ? json(normalizeBddTags(patch.bddTags)) : null,
-    patch.bddStatus ? normalizeBddStatus(patch.bddStatus) : null,
+    contentChanged ? "draft" : patch.bddStatus ? normalizeBddStatus(patch.bddStatus) : null,
+    patch.requirementId?.trim() || null,
     now,
+    contentChanged ? 1 : 0,
     testCaseId,
   );
+  if (patch.steps) {
+    db.prepare("delete from test_steps where test_case_id = ?").run(testCaseId);
+    for (const [index, step] of patch.steps.entries()) {
+      db.prepare("insert into test_steps (id, test_case_id, step_order, action, expected_result) values (?, ?, ?, ?, ?)")
+        .run(randomUUID(), testCaseId, index + 1, step.action, step.expectedResult);
+    }
+  }
+  if (patch.dataSets) {
+    const projectId = getQaTestCaseProjectId(db, testCaseId);
+    db.prepare("delete from test_data_sets where test_case_id = ?").run(testCaseId);
+    for (const data of patch.dataSets) {
+      db.prepare("insert into test_data_sets (id, project_id, test_case_id, name, data_json, classification, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(randomUUID(), projectId, testCaseId, data.name, json(data.data), normalizeDataClassification(data.classification), now, now);
+    }
+  }
   createAuditEvent(db, {
     action: "qa.test_case.updated",
     actorRole: "Functional Analyst",
@@ -3604,11 +3748,13 @@ export function updateQaTestCase(
     targetType: "test_case",
   });
   return getQaTestCase(db, current.id);
+  })();
 }
 
 export function createQaTestRun(
   db: WorkbenchDb,
   input: {
+    actorRole?: string;
     actualResult?: string;
     durationMs?: number;
     environment?: string;
@@ -3619,13 +3765,15 @@ export function createQaTestRun(
   },
 ): QaTestRun {
   const testCase = getQaTestCase(db, input.testCaseId);
+  const projectId = getQaTestCaseProjectId(db, input.testCaseId);
+  if (input.projectId && input.projectId !== projectId) throw new HttpError(400, "Test case belongs to another project.");
   const now = new Date().toISOString();
   const status = normalizeTestRunStatus(input.status);
   const id = randomUUID();
   db.prepare(
     `insert into test_runs
-      (id, project_id, test_case_id, environment, status, actual_result, evidence_id, duration_ms, created_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, project_id, test_case_id, environment, status, actual_result, evidence_id, duration_ms, created_at, case_revision)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.projectId ?? getQaTestCaseProjectId(db, input.testCaseId),
@@ -3636,6 +3784,7 @@ export function createQaTestRun(
     input.evidenceId ?? null,
     Number.isFinite(input.durationMs) ? Number(input.durationMs) : null,
     now,
+    testCase.revision,
   );
   db.prepare("update test_cases set status = ?, updated_at = ? where id = ?").run(
     status === "passed" ? "passed" : status === "failed" ? "failed" : testCase.status,
@@ -3644,7 +3793,7 @@ export function createQaTestRun(
   );
   createAuditEvent(db, {
     action: "qa.test_run.recorded",
-    actorRole: "Functional Analyst",
+    actorRole: input.actorRole ?? "Quality Engineer",
     details: { environment: input.environment, status },
     projectId: input.projectId ?? getQaTestCaseProjectId(db, input.testCaseId),
     targetId: id,
@@ -3678,6 +3827,7 @@ export function createQaTestEvidence(
     }
   }
   const projectId = input.projectId ?? getQaTestCaseProjectId(db, input.testCaseId);
+  if (projectId !== getQaTestCaseProjectId(db, input.testCaseId)) throw new HttpError(400, "Evidence test case belongs to another project.");
   const now = new Date().toISOString();
   const id = randomUUID();
   db.prepare(
@@ -3746,16 +3896,19 @@ export function createQaDefect(
     status?: QaDefect["status"];
     testCaseId: string;
     title?: string;
+    owner?: string;
+    notes?: string;
   },
 ): QaDefect {
   getQaTestCase(db, input.testCaseId);
   const projectId = input.projectId ?? getQaTestCaseProjectId(db, input.testCaseId);
+  if (projectId !== getQaTestCaseProjectId(db, input.testCaseId)) throw new HttpError(400, "Defect test case belongs to another project.");
   const now = new Date().toISOString();
   const id = randomUUID();
   db.prepare(
     `insert into defects
-      (id, project_id, test_case_id, title, severity, status, created_at, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, project_id, test_case_id, title, severity, status, created_at, updated_at, owner, notes)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     projectId,
@@ -3765,6 +3918,8 @@ export function createQaDefect(
     normalizeDefectStatus(input.status),
     now,
     now,
+    input.owner?.trim() ?? "",
+    input.notes?.trim() ?? "",
   );
   createAuditEvent(db, {
     action: "qa.defect.created",
@@ -3777,17 +3932,79 @@ export function createQaDefect(
   return mapQaDefectRow(db.prepare("select * from defects where id = ?").get(id) as Record<string, unknown>);
 }
 
+export function updateQaDefect(db: WorkbenchDb, projectId: string, id: string, patch: Partial<QaDefect>, actorRole: string) {
+  const row = db.prepare("select * from defects where id = ? and project_id = ?").get(id, projectId) as Record<string, unknown> | undefined;
+  if (!row) throw new HttpError(404, "Defect was not found in this project.");
+  const current = mapQaDefectRow(row);
+  const status = patch.status ?? current.status;
+  const resolution = patch.resolution?.trim() ?? current.resolution ?? "";
+  const retestRunId = patch.retestRunId || current.retestRunId;
+  if (["closed", "retested"].includes(status)) {
+    const run = retestRunId ? getQaTestRun(db, retestRunId) : undefined;
+    const testCase = getQaTestCase(db, current.testCaseId);
+    if (!run || run.testCaseId !== testCase.id || run.status !== "passed" || run.caseRevision !== testCase.revision || run.createdAt < current.createdAt) {
+      throw new HttpError(409, "Select a passing retest of the current test revision after the defect was created.");
+    }
+    if (!resolution) throw new HttpError(400, "A resolution is required before closing a defect.");
+  }
+  if (status === "risk accepted" && (!resolution || !["Admin", "QA Lead", "Business Lead"].includes(actorRole))) {
+    throw new HttpError(403, "Risk acceptance requires a QA/Business Lead and documented rationale.");
+  }
+  db.prepare("update defects set title = ?, severity = ?, status = ?, owner = ?, notes = ?, resolution = ?, retest_run_id = ?, updated_at = ? where id = ?")
+    .run(patch.title?.trim() || current.title, normalizeDefectSeverity(patch.severity ?? current.severity), normalizeDefectStatus(status), patch.owner ?? current.owner ?? "", patch.notes ?? current.notes ?? "", resolution, retestRunId ?? null, new Date().toISOString(), id);
+  createAuditEvent(db, { action: "qa.defect.updated", actorRole, projectId, targetType: "defect", targetId: id, details: { status, resolution, retestRunId } });
+  return mapQaDefectRow(db.prepare("select * from defects where id = ?").get(id) as Record<string, unknown>);
+}
+
+export function recordQaSignOff(db: WorkbenchDb, projectId: string, input: { actorRole: string; evidenceId: string; rationale: string; environment: string }) {
+  if (!["Admin", "QA Lead", "Business Lead"].includes(input.actorRole)) throw new HttpError(403, "QA sign-off requires a QA or Business Lead.");
+  if (!input.rationale.trim() || !input.environment.trim()) throw new HttpError(400, "Sign-off requires an environment and rationale.");
+  const evidence = getQaEvidence(db, input.evidenceId);
+  if (getQaTestCaseProjectId(db, evidence.testCaseId) !== projectId || (!evidence.localPath && !evidence.adoWebUrl && !evidence.adoAttachmentUrl)) {
+    throw new HttpError(409, "Attach an evidence file or verified remote evidence before signing off. A generic note is not sufficient.");
+  }
+  const validation = validateQaGate(db, projectId, undefined, undefined, undefined, { requireSignOff: false, environment: input.environment });
+  if (!validation.pass) throw new HttpError(409, validation.reasons.join(" "));
+  const id = randomUUID();
+  const revisionSignature = qaRevisionSignature(db, projectId);
+  db.prepare("insert into qa_signoffs (id, project_id, actor_role, evidence_id, rationale, environment, revision_signature, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, projectId, input.actorRole, evidence.id, input.rationale.trim(), input.environment, revisionSignature, new Date().toISOString());
+  createAuditEvent(db, { action: "qa.signoff.recorded", actorRole: input.actorRole, projectId, targetType: "qa_signoff", targetId: id, details: { evidenceId: evidence.id, environment: input.environment, revisionSignature } });
+  return { id, revisionSignature };
+}
+
+function qaRevisionSignature(db: WorkbenchDb, projectId: string) {
+  const cases = db.prepare("select id, revision from test_cases where project_id = ? order by id").all(projectId);
+  return createHash("sha256").update(json({ cases, requirements: extractFunctionalRequirements(db, projectId) })).digest("hex");
+}
+
 export function validateQaGate(
   db: WorkbenchDb,
   projectId: string,
   coverageRows = buildQaCoverageRows(db, projectId, listQaScenarios(db, projectId), listQaTestCases(db, projectId), listQaDefects(db, projectId)),
   defects = listQaDefects(db, projectId),
   evidence = listQaEvidence(db, projectId),
+  options: { designOnly?: boolean; requireSignOff?: boolean; environment?: string } = {},
 ): GateValidation {
   const reasons: string[] = [];
+  const signoff = db.prepare("select * from qa_signoffs where project_id = ? order by created_at desc, rowid desc limit 1").get(projectId) as Record<string, unknown> | undefined;
+  const executionEnvironment = options.environment ?? (options.requireSignOff !== false && signoff ? String(signoff.environment) : undefined);
+  if (!coverageRows.length) reasons.push("Define functional requirements and acceptance criteria before QA review.");
   const missingCoverage = coverageRows.filter((row) => row.coverageStatus === "missing");
   for (const row of missingCoverage) {
-    reasons.push(`Missing QA coverage for ${row.requirementId}: ${row.requirementTitle}`);
+    reasons.push(`Missing QA coverage for ${row.requirementId}${row.acceptanceCriterionKey ? ` / ${row.acceptanceCriterionKey}` : ""}: ${row.requirementTitle}`);
+  }
+  for (const row of coverageRows.filter(row => row.sourceStale)) reasons.push(`Review changed source criteria and the linked tests for ${row.requirementId}${row.acceptanceCriterionKey ? ` / ${row.acceptanceCriterionKey}` : ""}.`);
+  if (options.designOnly) return { pass: reasons.length === 0, reasons };
+  for (const row of coverageRows.filter(row => row.sourceApproved === false)) reasons.push(`Approve the source requirement ${row.requirementId} before execution sign-off.`);
+  for (const row of coverageRows.filter(row => row.apiEvidenceStatus === "missing")) reasons.push(`Current passing API contract evidence is required for ${row.requirementId}.`);
+  for (const testCase of listQaTestCases(db, projectId)) {
+    const latest = testCase.runs.find((run) => !executionEnvironment || run.environment === executionEnvironment);
+    if (!latest || latest.status !== "passed" || latest.caseRevision !== testCase.revision) {
+      reasons.push(`Passing execution of the current revision is required: ${testCase.title}`);
+    } else if (!testCase.evidence.some((item) => item.runId === latest.id && item.evidenceType !== "note")) {
+      reasons.push(`Run evidence is required: ${testCase.title}`);
+    }
   }
   const unresolvedDefects = defects.filter(
     (defect) =>
@@ -3803,9 +4020,8 @@ export function validateQaGate(
       reasons.push(`API-linked QA evidence is blocked by unresolved contract mismatch: ${contract.name}`);
     }
   }
-  const uatEvidence = evidence.some((item) => /uat|sign.?off/i.test(`${item.fileName} ${item.notes}`));
-  if (!uatEvidence) {
-    reasons.push("UAT evidence and sign-off are not attached.");
+  if (options.requireSignOff !== false) {
+    if (!signoff || signoff.revision_signature !== qaRevisionSignature(db, projectId)) reasons.push("A QA Lead must record UAT evidence and sign-off for the current test revisions.");
   }
   return { pass: reasons.length === 0, reasons };
 }
@@ -4058,16 +4274,16 @@ export function listTraceabilityLinks(db: WorkbenchDb, projectId: string): Trace
 }
 
 export function getTraceabilityMap(db: WorkbenchDb, projectId: string) {
-  const links = listTraceabilityLinks(db, projectId);
+  const links = [...listTraceabilityLinks(db, projectId), ...structuredTraceabilityLinks(db, projectId)];
   const nodes = new Map<string, { id: string; label: string; type: string }>();
   for (const link of links) {
-    nodes.set(`${link.fromType}:${link.fromLabel}`, {
-      id: `${link.fromType}:${link.fromLabel}`,
+    nodes.set(link.fromId ?? `${link.fromType}:${link.fromLabel}`, {
+      id: link.fromId ?? `${link.fromType}:${link.fromLabel}`,
       label: link.fromLabel,
       type: link.fromType,
     });
-    nodes.set(`${link.toType}:${link.toLabel}`, {
-      id: `${link.toType}:${link.toLabel}`,
+    nodes.set(link.toId ?? `${link.toType}:${link.toLabel}`, {
+      id: link.toId ?? `${link.toType}:${link.toLabel}`,
       label: link.toLabel,
       type: link.toType,
     });
@@ -4079,6 +4295,48 @@ export function getTraceabilityMap(db: WorkbenchDb, projectId: string) {
     links,
     nodes: Array.from(nodes.values()),
   };
+}
+
+function structuredTraceabilityLinks(db: WorkbenchDb, projectId: string): TraceabilityLink[] {
+  const requirements = listRequirementRecords(db, projectId), criteria = listCriterionRecords(db, projectId);
+  if (!requirements.length) return [];
+  const documents = listDocuments(db, projectId), cases = listQaTestCases(db, projectId);
+  const links: TraceabilityLink[] = [];
+  const target = (documentKey: string, sectionTitle: string, requirementId?: string): TraceabilityLink["fromTarget"] => {
+    const document = documents.find(item => logicalArtifactId(item.id) === documentKey);
+    const section = document?.sections.find(item => item.title === sectionTitle) ?? document?.sections[0];
+    if (!document || !section) return undefined;
+    return { stage: documentKey === "qa-assurance" ? "quality" : "business", documentId: document.id, sectionId: section.id, requirementId };
+  };
+  for (const requirement of requirements) {
+    const business = requirement.kind === "business";
+    const fromTarget = target(business ? "brs" : "frs", business ? "Business Requirements" : requirement.kind === "nonfunctional" ? "Non-Functional Requirement References" : "Functional Requirements", requirement.id);
+    const add = (suffix: string, toType: string, toLabel: string, toTarget: TraceabilityLink["toTarget"], toId?: string, status: TraceabilityLink["status"] = "complete") => links.push({ id: `record:${requirement.id}:${suffix}`, projectId, fromId: requirement.id, fromLabel: `${requirement.key}: ${requirement.title}`, fromType: business ? "Business requirement" : "Functional requirement", fromTarget, toId, toType, toLabel, toTarget, status });
+    if (business) {
+      const children = requirements.filter(item => item.parentId === requirement.id);
+      for (const child of children) add(child.id, "Functional requirement", `${child.key}: ${child.title}`, target("frs", "Functional Requirements", child.id), child.id);
+      if (!children.length) add("missing-fr", "Functional requirement", "Add functional coverage", target("frs", "Functional Requirements"), undefined, "missing");
+    } else {
+      const linked = criteria.filter(item => item.requirementId === requirement.id);
+      for (const criterion of linked) {
+        const criterionTarget = target("frs", "Acceptance Criteria", requirement.id);
+        add(criterion.id, "Acceptance criterion", `${criterion.key}: ${criterion.title}`, criterionTarget, criterion.id);
+        const testCases = cases.filter(item => item.acceptanceCriterionId === criterion.id);
+        const sourceVersion = `${requirement.id}:${requirement.revision}:${criterion.id}:${criterion.revision}`;
+        const projectionChanged = Boolean(criterion.sourceDocumentId && criterion.sourceSectionId && getSection(db, criterion.sourceDocumentId, criterion.sourceSectionId).revision !== criterion.sourceRevision)
+          || Boolean(requirement.sourceDocumentId && requirement.sourceSectionId && getSection(db, requirement.sourceDocumentId, requirement.sourceSectionId).revision !== requirement.sourceRevision);
+        const qaTarget = target("qa-assurance", "Test Cases");
+        for (const testCase of testCases) links.push({ id: `criterion:${criterion.id}:${testCase.id}`, projectId, fromId: criterion.id, fromLabel: `${criterion.key}: ${criterion.title}`, fromType: "Acceptance criterion", fromTarget: criterionTarget, toId: testCase.id, toLabel: testCase.title, toType: "Test case", toTarget: qaTarget ? { ...qaTarget, testCaseId: testCase.id, qaTab: "Cases" } : undefined, status: projectionChanged || testCase.sourceVersion !== sourceVersion ? "blocked" : "complete" });
+        if (!testCases.length) links.push({ id: `criterion:${criterion.id}:missing-test`, projectId, fromId: criterion.id, fromLabel: `${criterion.key}: ${criterion.title}`, fromType: "Acceptance criterion", fromTarget: criterionTarget, toLabel: "Generate or link a test case", toType: "Test case", toTarget: qaTarget ? { ...qaTarget, qaTab: "Coverage" } : undefined, status: "missing" });
+      }
+      if (!linked.length) add("missing-ac", "Acceptance criterion", "Add acceptance criteria", target("frs", "Acceptance Criteria", requirement.id), undefined, "missing");
+      if (!requirement.parentId) links.push({ id: `record:${requirement.id}:missing-br`, projectId, fromId: requirement.id, fromLabel: `${requirement.key}: ${requirement.title}`, fromType: "Functional requirement", fromTarget, toLabel: "Link business intent", toType: "Business requirement", toTarget: target("brs", "Business Requirements"), status: "missing" });
+    }
+    for (const [type, value] of [["eTOM", requirement.etom], ["SID", requirement.sid]]) {
+      if (value) add(type, type, value, fromTarget, `${type}:${value}`, requirement.mappingStatus === "approved" ? "complete" : "blocked");
+    }
+  }
+  return links;
 }
 
 export function createAuditEvent(
@@ -4118,6 +4376,14 @@ export function createAuditEvent(
     actor?.userId ?? null,
     actor?.name ?? null,
   );
+  // Durable domain notifications share the artifact transaction. They remain
+  // available after a disconnect, independently of the legacy in-memory bus.
+  if (!action.startsWith("harness.") && db.prepare("select name from sqlite_master where name='harness_events'").get()) {
+    db.prepare(`insert into harness_events(run_id,project_id,type,data_json,created_at)
+      select id,project_id,'domain.changed',?,? from harness_runs
+      where (? = ? or project_id = ?) and status not in ('completed','failed','cancelled')`)
+      .run(json({auditId:id,action,targetId,targetType,actorRole}),now,projectId,GLOBAL_STANDARDS_SCOPE_ID,projectId);
+  }
   const auditEvent = {
     action,
     actorName: actor?.name,
@@ -4654,7 +4920,10 @@ export function listWebhookEvents(db: WorkbenchDb, projectId: string, limit = 10
     .all(projectId, limit) as Array<Record<string, unknown>>).map(mapWebhookEventRow);
 }
 
-export function createApproval(
+export function createApproval(db: WorkbenchDb, input: Parameters<typeof createApprovalRecord>[1]) {
+  return db.transaction(() => createApprovalRecord(db, input))();
+}
+function createApprovalRecord(
   db: WorkbenchDb,
   {
     actorRole = "Functional Analyst",
@@ -4695,7 +4964,10 @@ export function createApproval(
   };
 }
 
-export function createSectionApproval(
+export function createSectionApproval(db: WorkbenchDb, input: Parameters<typeof createSectionApprovalRecord>[1]) {
+  return db.transaction(() => createSectionApprovalRecord(db, input))();
+}
+function createSectionApprovalRecord(
   db: WorkbenchDb,
   {
     actorRole = "Functional Analyst",
@@ -4724,10 +4996,11 @@ export function createSectionApproval(
      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, document.project_id, documentId, sectionId, actorRole, decision, blocked, json(reasons), comment, now);
 
-  if (!blocked) {
+  if (!blocked && decision === "approved") {
     setSectionSyncMetadata(db, documentId, sectionId, {
       approvedAt: now,
       approvedBy: actorRole,
+      approvedRevision: getSection(db, documentId, sectionId).revision,
     });
     const section = getSection(db, documentId, sectionId);
     createSectionVersion(db, {
@@ -4782,6 +5055,7 @@ export function getSectionSyncMetadata(
     adoWikiPagePath: typeof row.ado_wiki_page_path === "string" ? row.ado_wiki_page_path : undefined,
     approvedAt: typeof row.approved_at === "string" ? row.approved_at : undefined,
     approvedBy: typeof row.approved_by === "string" ? row.approved_by : undefined,
+    approvedRevision: typeof row.approved_revision === "number" ? row.approved_revision : undefined,
     etag: typeof row.etag === "string" ? row.etag : undefined,
     lastPushedAt: typeof row.last_pushed_at === "string" ? row.last_pushed_at : undefined,
     remoteUrl: typeof row.remote_url === "string" ? row.remote_url : undefined,
@@ -4831,6 +5105,7 @@ export function setSectionSyncMetadata(
     next.adoPageWebUrl ?? null,
     next.etag ?? null,
   );
+  db.prepare("update section_sync_metadata set approved_revision = ? where document_id = ? and section_id = ?").run(next.approvedRevision ?? null, documentId, sectionId);
   return getSectionSyncMetadata(db, documentId, sectionId);
 }
 
@@ -4871,6 +5146,7 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
 
   return {
     activeStage,
+    templateDraftRequested: context.templateDraftRequested,
     adoProjectReference: context.adoProjectReference ?? String(project.ado_project_reference ?? ""),
     attachedUploadIds: context.attachedUploadIds ?? [],
     currentDocumentId: currentDocument?.id,
@@ -4903,8 +5179,20 @@ export function buildChatContext(db: WorkbenchDb, context: Partial<ChatContext>)
         type: document.type,
       })),
       stageDocumentTypes: stageDocuments.map((document) => document.type),
+      standardsPolicy: getActiveStandardsPolicy(db),
+      templateContext: currentDocument && selectedSection ? getTemplateContext(db, currentDocument.id, selectedSection.id) : undefined,
+      requirementRecords: activeStage !== "standards" ? listRequirementRecords(db, projectId) : [],
+      acceptanceCriteria: activeStage !== "standards" ? listCriterionRecords(db, projectId) : [],
       stageTitle: stageTitleFor(activeStage),
       uploadCount: listUploads(db, projectId).length,
+      selectedTestCase: activeStage === "quality" && context.currentTestCaseId
+        ? listQaTestCases(db, projectId).find((item) => item.id === context.currentTestCaseId)
+        : undefined,
+      qaTab: activeStage === "quality" ? context.currentQaTab : undefined,
+      architectureView: activeStage === "hla" ? context.currentArchitectureView : undefined,
+      architectureStates: activeStage === "hla" && context.currentArchitectureView && db.prepare("select name from sqlite_master where type = 'table' and name = 'architecture_views'").get()
+        ? db.prepare("select view_key as view, state_key as state, body, requirement_ids_json as requirementIds, revision from architecture_views where project_id = ? and view_key = ?").all(projectId, context.currentArchitectureView)
+        : [],
     },
   };
 }
@@ -5494,6 +5782,26 @@ function migrate(db: WorkbenchDb) {
   ensureColumn(db, "uploads", "extracted_text", "text");
   ensureColumn(db, "uploads", "text_extraction_status", "text not null default 'pending'");
   ensureColumn(db, "uploads", "text_extraction_error", "text");
+  ensureColumn(db, "document_sections", "revision", "integer not null default 1");
+  ensureColumn(db, "section_sync_metadata", "approved_revision", "integer");
+  ensureColumn(db, "test_cases", "revision", "integer not null default 1");
+  ensureColumn(db, "test_cases", "acceptance_criterion_id", "text");
+  ensureColumn(db, "test_cases", "source_version", "text");
+  ensureColumn(db, "test_runs", "case_revision", "integer not null default 1");
+  ensureColumn(db, "defects", "owner", "text");
+  ensureColumn(db, "defects", "notes", "text");
+  ensureColumn(db, "defects", "resolution", "text");
+  ensureColumn(db, "defects", "retest_run_id", "text");
+  db.exec(`create table if not exists qa_signoffs (
+    id text primary key, project_id text not null references projects(id) on delete cascade,
+    actor_role text not null, evidence_id text not null references test_evidence(id) on delete cascade, rationale text not null,
+    environment text not null, revision_signature text not null, created_at text not null
+  );
+  create table if not exists contract_runs (
+    id text primary key, project_id text not null references projects(id) on delete cascade,
+    contract_id text not null references api_contracts(id) on delete cascade, environment text not null,
+    test_case_id text not null, result_json text not null, created_at text not null
+  );`);
 }
 
 function seedDefaultProject(db: WorkbenchDb) {
@@ -5656,7 +5964,7 @@ export function reconcileSeedDocuments(db: WorkbenchDb) {
 
   const tx = db.transaction(() => {
     for (const project of projects) {
-      insertSeedTraceabilityLinks(db, project.id);
+      if (project.id === projectSeed.id) insertSeedTraceabilityLinks(db, project.id);
       // Demo QA artifacts are reconciled separately and only for the default
       // demo workspace (reconcileSeedQaArtifacts); reseeding them here would
       // resurrect demo QA noise in real projects on every boot.
@@ -5665,8 +5973,9 @@ export function reconcileSeedDocuments(db: WorkbenchDb) {
         const documentId = seedDocumentIdForProject(project.id, document.id);
         const existingDocument = documentExists.get(project.id, documentId);
 
+        const isDemo = project.id === projectSeed.id;
         if (!existingDocument) {
-          insertSeedDocuments(db, project.id, [document], now);
+          insertSeedDocuments(db, project.id, [isDemo ? document : { ...document, comments: [], traceability: [], sections: document.sections.map((section) => ({ ...section, body: [], badges: [], status: "Draft" })) }], now);
           continue;
         }
 
@@ -5693,9 +6002,9 @@ export function reconcileSeedDocuments(db: WorkbenchDb) {
             section.id,
             documentId,
             section.title,
-            section.status,
-            json(section.body),
-            json(section.badges),
+            isDemo ? section.status : "Draft",
+            json(isDemo ? section.body : []),
+            json(isDemo ? section.badges : []),
             sectionIndex,
             now,
           );
@@ -6162,6 +6471,8 @@ export function getQaTestRun(db: WorkbenchDb, runId: string): QaTestRun {
 function hydrateQaTestCase(db: WorkbenchDb, row: Record<string, unknown>): QaTestCase {
   const testCaseId = String(row.id);
   return {
+    acceptanceCriterionId: typeof row.acceptance_criterion_id === "string" ? row.acceptance_criterion_id : undefined,
+    sourceVersion: typeof row.source_version === "string" ? row.source_version : undefined,
     adoTestCaseId: typeof row.ado_test_case_id === "string" ? row.ado_test_case_id : undefined,
     adoTestCaseWebUrl: typeof row.ado_test_case_web_url === "string" ? row.ado_test_case_web_url : undefined,
     bddGiven: String(row.bdd_given ?? ""),
@@ -6180,11 +6491,12 @@ function hydrateQaTestCase(db: WorkbenchDb, row: Record<string, unknown>): QaTes
       .all(testCaseId) as Array<Record<string, unknown>>).map(mapQaEvidenceRow),
     expectedResult: String(row.expected_result ?? ""),
     id: testCaseId,
+    revision: Number(row.revision ?? 1),
     preconditions: String(row.preconditions ?? ""),
     priority: normalizeQaPriority(String(row.priority)),
     requirementId: String(row.requirement_id ?? ""),
     runs: (db
-      .prepare("select * from test_runs where test_case_id = ? order by created_at desc")
+    .prepare("select * from test_runs where test_case_id = ? order by created_at desc, rowid desc")
       .all(testCaseId) as Array<Record<string, unknown>>).map(mapQaTestRunRow),
     scenarioId: String(row.scenario_id ?? ""),
     status: normalizeTestCaseStatus(String(row.status)),
@@ -6206,7 +6518,8 @@ function buildQaCoverageRows(
   const apiContracts = listApiContracts(db, projectId);
   return requirements.map((requirement) => {
     const requirementScenarios = scenarios.filter((scenario) => scenario.requirementId === requirement.id);
-    const requirementCases = testCases.filter((testCase) => testCase.requirementId === requirement.id);
+    const requirementCases = testCases.filter((testCase) => testCase.requirementId === requirement.id && (!requirement.criterionId || testCase.acceptanceCriterionId === requirement.criterionId));
+    const sourceStale = requirement.sourceStale || Boolean(requirement.sourceVersion && requirementCases.some(testCase => testCase.sourceVersion !== requirement.sourceVersion));
     const requirementDefects = defects.filter((defect) =>
       requirementCases.some((testCase) => testCase.id === defect.testCaseId),
     );
@@ -6215,17 +6528,33 @@ function buildQaCoverageRows(
         (defect.severity === "High" || defect.severity === "Critical") &&
         !["closed", "risk accepted"].includes(defect.status),
     );
-    const apiMismatch = requirement.id === "FR-002" && apiContracts.some(
+    const linkedContracts = apiContracts.filter(contract => {
+      const data = parseJson<Record<string, unknown>>(contract.data_json, {});
+      return String(data.linkedRequirement ?? "").match(/\bFR-\d+\b/gi)?.map(id => id.toUpperCase()).includes(requirement.id);
+    });
+    const apiMismatch = linkedContracts.some(
       (contract) => contract.parity_status === "mismatch" && Number(contract.risk_accepted) !== 1,
     );
-    const riskAccepted = apiContracts.some(
+    const riskAccepted = linkedContracts.some(
       (contract) => contract.parity_status === "mismatch" && Number(contract.risk_accepted) === 1,
     );
     return {
+      acceptanceCriterionId: requirement.criterionId,
+      acceptanceCriterionKey: requirement.criterionKey,
+      sourceApproved: requirement.sourceApproved,
+      sourceStale,
       acceptanceCriteria: requirement.acceptanceCriteria,
-      apiEvidenceStatus: apiMismatch ? "missing" : riskAccepted ? "risk accepted" : "covered",
+      apiEvidenceStatus: !linkedContracts.length ? "not linked" : apiMismatch ? "missing" : riskAccepted ? "risk accepted" : linkedContracts.every(contract => {
+        const data = parseJson<Record<string, unknown>>(contract.data_json, {});
+        const enabled = (Array.isArray(data.testCases) ? data.testCases as Array<Record<string, unknown>> : []).filter(item => item.enabled !== false);
+        return enabled.length > 0 && enabled.every(testCase => {
+          const latest = db.prepare("select result_json from contract_runs where project_id = ? and contract_id = ? and test_case_id = ? and environment = 'preprod' order by created_at desc, rowid desc limit 1").get(projectId, contract.id, testCase.id) as { result_json: string } | undefined;
+          const stored = latest && parseJson<{ result?: { pass?: boolean }; fingerprint?: string }>(latest.result_json, {});
+          return stored?.result?.pass === true && stored.fingerprint === data.executionFingerprint;
+        });
+      }) ? "covered" : "missing",
       coverageStatus:
-        openHighDefects || apiMismatch
+        openHighDefects || apiMismatch || sourceStale
           ? "blocked"
           : requirementCases.length > 0
             ? "covered"
@@ -6243,13 +6572,25 @@ function buildQaCoverageRows(
   });
 }
 
-function extractFunctionalRequirements(db: WorkbenchDb, projectId: string) {
+type QaRequirementSource = { id: string; title: string; acceptanceCriteria: string; criterionId?: string; criterionKey?: string; sourceVersion?: string; sourceStale?: boolean; sourceApproved?: boolean; priority?: string };
+
+function extractFunctionalRequirements(db: WorkbenchDb, projectId: string): QaRequirementSource[] {
   const documents = listDocuments(db, projectId);
   const frs = documents.find((document) => logicalArtifactId(document.id) === "frs");
   const requirementSection = frs?.sections.find((section) => /functional requirements/i.test(section.title));
   const acceptanceSection = frs?.sections.find((section) => /acceptance criteria/i.test(section.title));
   const acceptanceCriteria = acceptanceSection?.body.join(" ") || "Acceptance criteria must be captured before test execution.";
   const rows = (requirementSection?.body ?? []).flatMap((paragraph) => paragraph.split(/\r?\n/));
+  const records = listRequirementRecords(db, projectId).filter(item => item.kind !== "business");
+  const criteria = listCriterionRecords(db, projectId);
+  const structured: QaRequirementSource[] = records.flatMap(record => {
+    const linked = criteria.filter(criterion => criterion.requirementId === record.id);
+    const sourceStale = Boolean(record.sourceDocumentId && record.sourceSectionId && getSection(db, record.sourceDocumentId, record.sourceSectionId).revision !== record.sourceRevision);
+    const source = { id: record.key, title: record.title, priority: record.priority, sourceApproved: record.status === "approved", sourceStale };
+    return linked.length ? linked.map(criterion => ({ ...source, sourceStale: sourceStale || Boolean(criterion.sourceDocumentId && criterion.sourceSectionId && getSection(db, criterion.sourceDocumentId, criterion.sourceSectionId).revision !== criterion.sourceRevision), title: `${record.title} / ${criterion.title}`, criterionId: criterion.id, criterionKey: criterion.key,
+      acceptanceCriteria: `Given ${criterion.given}\nWhen ${criterion.when}\nThen ${criterion.then}`, sourceVersion: `${record.id}:${record.revision}:${criterion.id}:${criterion.revision}`,
+    })) : [{ ...source, acceptanceCriteria: "", sourceVersion: `${record.id}:${record.revision}` }];
+  });
   const requirements = rows
     .map((line) => line.match(/\b(FR-\d+)\b(?:\s*\([^)]*\))?\s*(?::|-|–|—)?\s*(.+)$/i))
     .filter((match): match is RegExpMatchArray => Boolean(match))
@@ -6258,16 +6599,7 @@ function extractFunctionalRequirements(db: WorkbenchDb, projectId: string) {
       id: match[1].toUpperCase(),
       title: match[2].replace(/\.$/, "").trim(),
     }));
-  if (requirements.length) {
-    return requirements;
-  }
-  return [
-    {
-      acceptanceCriteria,
-      id: "FR-001",
-      title: "The channel must retrieve and display customer balance details",
-    },
-  ];
+  return [...structured, ...requirements.filter(requirement => !records.some(record => record.key === requirement.id))];
 }
 
 // Titles render next to a requirement chip and a BDD badge, so "BDD:" and
@@ -6300,24 +6632,18 @@ function buildBddDraftForRequirement(
 ): BddDraft {
   const requirementTitle = requirement.title.replace(/\.$/, "").trim() || "the functional requirement";
   const lowerTitle = requirementTitle.toLowerCase();
-  const isBundlePurchase = /bundle|order|purchase|buy/i.test(requirementTitle) || requirement.id === "FR-002";
+  const suppliedBehaviour = requirement.acceptanceCriteria?.match(/\bGiven\s+([\s\S]+?)\s*[,.;]?\s+When\s+([\s\S]+?)\s*[,.;]?\s+Then\s+([\s\S]+)/i);
   return normalizeBddDraft({
-    feature: "Digital customer journey assurance",
-    given: isBundlePurchase
-      ? "an eligible customer, active channel session, approved consent state, and valid product offering test fixture are available"
-      : `an approved functional requirement, acceptance criteria, and valid test fixture are available for ${lowerTitle}`,
+    feature: "Requirement behaviour assurance",
+    given: suppliedBehaviour?.[1]?.trim() ?? `approved acceptance criteria and representative test inputs for ${requirement.id}`,
     requirementId: requirement.id,
     rule: `${requirement.id} ${requirementTitle}`,
     scenarioId: target.scenarioId,
     scenarioTitle: cleanScenarioTitle(requirementTitle, requirement.id),
-    tags: ["BDD", "QA", requirement.id, isBundlePurchase ? "API Contract" : "FRS"].filter(Boolean),
+    tags: ["BDD", "QA", requirement.id, "FRS"],
     testCaseId: target.testCaseId,
-    then: isBundlePurchase
-      ? "the bundle order is accepted with the expected status, the customer-facing outcome is visible, and API evidence is linked to the acceptance criterion"
-      : "the expected business outcome is observed and evidence is linked to the acceptance criterion",
-    when: isBundlePurchase
-      ? "the customer submits the bundle purchase request through the approved channel and integration contract"
-      : `the ${lowerTitle} journey is executed through the approved channel`,
+    then: suppliedBehaviour?.[3]?.trim() ?? requirement.acceptanceCriteria ?? `the acceptance criteria for ${requirement.id} are satisfied and observed evidence is recorded`,
+    when: suppliedBehaviour?.[2]?.trim() ?? `the behaviour is exercised: ${lowerTitle}`,
   });
 }
 
@@ -6465,6 +6791,7 @@ function mapQaDataSetRow(row: Record<string, unknown>): QaTestDataSet {
 
 function mapQaTestRunRow(row: Record<string, unknown>): QaTestRun {
   return {
+    caseRevision: Number(row.case_revision ?? 1),
     actualResult: String(row.actual_result ?? ""),
     createdAt: String(row.created_at ?? ""),
     durationMs: typeof row.duration_ms === "number" ? row.duration_ms : undefined,
@@ -6497,6 +6824,10 @@ function mapQaEvidenceRow(row: Record<string, unknown>): QaTestEvidence {
 
 function mapQaDefectRow(row: Record<string, unknown>): QaDefect {
   return {
+    owner: String(row.owner ?? ""),
+    notes: String(row.notes ?? ""),
+    resolution: String(row.resolution ?? ""),
+    retestRunId: typeof row.retest_run_id === "string" ? row.retest_run_id : undefined,
     adoBugId: typeof row.ado_bug_id === "string" ? row.ado_bug_id : undefined,
     adoBugWebUrl: typeof row.ado_bug_web_url === "string" ? row.ado_bug_web_url : undefined,
     createdAt: String(row.created_at ?? ""),

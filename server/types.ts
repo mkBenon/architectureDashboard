@@ -56,15 +56,7 @@ export type SectionReference = {
   sectionId: string;
 };
 
-export type TraceabilityLink = {
-  fromLabel: string;
-  fromType: string;
-  id: string;
-  projectId?: string;
-  status: "complete" | "missing" | "blocked";
-  toLabel: string;
-  toType: string;
-};
+export type { TraceLink as TraceabilityLink } from "../shared/traceability.js";
 
 export type SectionVersion = {
   actorRole: string;
@@ -225,6 +217,10 @@ export type AgentPolicyDecision = {
 };
 
 export type ProposedActionPayload = {
+  harnessSource?: import("../shared/harness.js").HarnessProposalSource;
+  artifactChangeSet?: import("../shared/harness.js").ArtifactChangeSet;
+  expectedRevision?: number;
+  templateSource?: { templateVersionId: string; templateId: string; version: string; checksum: string };
   assistantMessage?: string;
   autoApplied?: { at: string; initiatedByRole?: string };
   citations?: string[];
@@ -304,6 +300,7 @@ export type ProposedAction = {
   createdAt?: string;
   id: string;
   type:
+    | "apply_artifact_change_set"
     | "replace_section_body"
     | "append_section_paragraph"
     | "add_section_visuals"
@@ -469,6 +466,8 @@ export type WorkflowExecution = {
 };
 
 export type ChatContext = {
+  templateDraftRequested?: boolean;
+  templateSectionIds?: string[];
   activeStage: StageKey;
   agentRouting?: AgentRoutingDecision;
   agentSkill?: StageAgentSkill;
@@ -483,6 +482,9 @@ export type ChatContext = {
   };
   currentDocumentId?: string;
   currentRole?: string;
+  currentTestCaseId?: string;
+  currentQaTab?: string;
+  currentArchitectureView?: string;
   interviewMode?: boolean;
   interviewProgress?: StageInterviewProgress;
   opco: typeof DEFAULT_OPCO;

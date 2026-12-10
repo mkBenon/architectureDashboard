@@ -1,0 +1,31 @@
+.template-control { max-width: 100%; white-space: normal; }
+.managed-template-library { margin: 20px 0; border-block: 1px solid var(--border, #ddd); padding-block: 16px; }
+.managed-template-library > header, .template-library-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.managed-template-library h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 5px; font-size: 15px; }
+.managed-template-library > header span, .template-library-row small { color: var(--muted, #666); font-size: 12px; }
+.managed-template-library > input { margin: 16px 0 8px; max-width: 420px; }
+.template-library-row { padding: 14px 0; border-bottom: 1px solid var(--border, #ddd); align-items: flex-start; }
+.template-library-row small { display: block; margin-top: 5px; }
+.template-row-actions, .template-downloads { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.template-downloads a { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: inherit; text-decoration: underline; }
+.template-name { background: transparent !important; border: 0 !important; padding: 0 !important; display: flex; gap: 7px; text-align: left; font-weight: 600; }
+.workbench-dialog:has(.template-dialog-body) { display: flex; flex-direction: column; overflow: hidden; }
+.workbench-dialog:has(.template-dialog-body) > header, .workbench-dialog:has(.template-dialog-body) > footer { flex: 0 0 auto; }
+.workbench-dialog:has(.template-dialog-body) > footer { flex-wrap: wrap; }
+.template-dialog-body { padding: 4px 4px 4px 0; overflow: auto; min-height: 0; }
+.template-dialog-body > label { display: grid; gap: 7px; margin: 16px 0; font-size: 13px; }
+.template-dialog-body textarea { min-height: 84px; resize: vertical; width: 100%; }
+.template-dialog-body h3 { font-size: 14px; margin-top: 20px; }
+.template-dialog-body fieldset { border: 0; padding: 0; margin-top: 20px; }
+.template-dialog-body legend { font-weight: 600; font-size: 14px; margin-bottom: 10px; }
+.template-dialog-body .template-section-option { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; }
+.template-section-option input { width: 16px !important; height: 16px; flex: 0 0 16px; }
+.template-section-option small { margin-left: auto; color: var(--muted, #666); }
+.template-content-preview { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; font-family: inherit; padding: 18px 0; max-width: 100%; }
+.template-import-list > div { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--border, #ddd); font-size: 13px; }
+.template-import-list small { color: var(--muted, #666); }
+.template-source-badge { display: inline-block; padding: 5px 0; font-size: 12px; font-weight: 600; }
+@media (max-width: 850px) {
+  .template-library-row, .managed-template-library > header { flex-direction: column; align-items: stretch; }
+  .template-row-actions { gap: 12px; }
+}

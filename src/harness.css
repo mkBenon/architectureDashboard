@@ -1,0 +1,85 @@
+.harness-workbench { min-width: 0; padding-bottom: 20px; font-size: .85rem; }
+.harness-workbench > header, .harness-run > header { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.harness-workbench h2, .harness-workbench h3 { margin: 4px 0; }
+.harness-workbench label { display: grid; gap: 6px; margin-block: 12px; }
+.harness-workbench input, .harness-workbench textarea, .harness-workbench select { min-width: 0; max-width: 100%; width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--border); padding: 8px; border-radius: 4px; }
+.harness-workbench textarea { min-height: 90px; resize: vertical; }
+.harness-workbench button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); }
+.harness-workbench button:disabled { opacity: .45; cursor: not-allowed; }
+.harness-create { padding-block: 12px 20px; border-bottom: 1px solid var(--border); }
+.harness-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 24px; padding-top: 20px; }
+.harness-layout > nav { display: flex; flex-direction: column; gap: 8px; align-self: start; }
+.harness-layout > nav button { display: grid; text-align: left; overflow-wrap: anywhere; }
+.harness-layout > nav button[aria-current] { border-color: var(--text); }
+.harness-run { min-width: 0; overflow-wrap: anywhere; }
+.harness-run code { display: block; overflow-wrap: anywhere; font-size: .7rem; }
+.harness-run pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.harness-run details { margin-block: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+.harness-run summary { cursor: pointer; font-weight: 600; }
+.harness-run li { margin-block: 8px; }
+.harness-reason { padding: 12px; background: var(--surface-soft); border-left: 3px solid var(--accent); margin-block: 16px; }
+.harness-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.harness-steps { padding-left: 20px; }
+.harness-steps [aria-current] { font-weight: 700; }
+.stage-assistant-card.harness-conversation { display: flex; flex-direction: column; min-width: 0; overflow: auto; overflow-wrap: anywhere; }
+.harness-conversation > header, .harness-conversation > .harness-task-select, .harness-conversation > label, .harness-conversation > p, .harness-conversation > form, .harness-conversation > .mutation-error { flex: none; }
+.harness-conversation > .panel-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.harness-conversation .panel-heading > div { min-width: 0; }
+.harness-conversation .panel-heading h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
+.harness-conversation .panel-heading .eyebrow { margin: 0 0 4px; font-size: .65rem; }
+.harness-conversation > p { margin: 0; font-size: .8rem; }
+.harness-conversation label { display: grid; gap: 6px; }
+.harness-conversation select, .harness-conversation textarea { width: 100%; min-width: 0; max-width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 8px; }
+.harness-conversation textarea { min-height: 64px; height: 64px; resize: vertical; }
+.harness-conversation button { padding: 8px 12px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.harness-conversation button:disabled { opacity: .45; cursor: not-allowed; }
+.harness-conversation .message p { white-space: pre-wrap; }
+.harness-conversation .mutation-error { padding: 12px; }
+.harness-conversation .assistant-scroll-body { flex: 1 0 120px; min-height: 120px; overflow: auto; }
+.harness-conversation .harness-actions { margin-top: 8px; }
+@media (max-width: 900px) { .harness-layout { grid-template-columns: minmax(0, 1fr); } .harness-layout > nav { flex-direction: row; overflow-x: auto; } .harness-layout > nav button { min-width: 180px; } }
+@media (max-width: 700px) { .workbench-grid.assistant-layout > .harness-conversation { order: 0; } }
+
+.workbench-grid.assistant-layout.project-chat-layout { grid-template-columns: minmax(320px, .85fr) minmax(0, 1.15fr); }
+.workbench-grid.project-chat-layout > .project-chat { grid-column: 1; grid-row: 1 / -1; height: calc(100dvh - 200px); min-height: 540px; position: sticky; top: 12px; }
+.workbench-grid.project-chat-layout > .document-workspace { grid-column: 2; grid-row: 1 / -1; }
+.project-chat .project-chat-progress { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; list-style: none; margin: 0; padding: 0; }
+.project-chat-progress li { padding: 7px; border: 1px solid var(--border); border-radius: 5px; font-size: .72rem; }
+.project-chat-progress li > * { display: block; }
+.project-chat-progress [data-status="approved"] { border-left: 3px solid var(--accent); }
+.workbench-grid.project-chat-layout > .project-chat .assistant-scroll-body { flex: 1 1 auto; min-height: 80px; }
+.project-chat .interview-focus-card { padding: 10px; border: 1px solid var(--border); border-radius: 5px; }
+.project-chat h3, .project-chat h4 { margin-block: 5px; font-size: .9rem; }
+.project-chat .message-role { font-size: .7rem; }
+.project-chat .project-message-progress { font-size: .8rem; background: var(--surface-soft); border-left: 2px solid var(--border); }
+.project-chat .assistant-composer { border-top: 1px solid var(--border); }
+.project-chat-images { display:flex; flex-wrap:wrap; gap:8px; }
+.project-chat-image { margin:0; padding:5px; border:1px solid var(--border); border-radius:5px; width:125px; min-width:0; }
+.project-chat-image img { display:block; width:100%; height:85px; object-fit:contain; background:var(--surface-soft); }
+.project-chat-image figcaption { font-size:.7rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-block:4px; }
+.project-chat-image button { width:100%; }
+.project-chat .assistant-composer > .project-chat-images { max-height:150px; overflow:auto; flex:none; }
+.project-chat .assistant-composer .project-chat-image { display:grid; grid-template-columns:48px minmax(0,1fr) auto; align-items:center; gap:6px; width:100%; }
+.project-chat .assistant-composer .project-chat-image img { width:48px; height:48px; }
+.project-chat .assistant-composer .project-chat-image button { width:auto; padding:4px 6px; font-size:.75rem; }
+.project-chat-review { min-width: 0; padding: 14px; }
+.project-chat-review > .harness-actions button { padding: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.harness-review-only > .harness-create, .harness-review-only > header, .harness-review-only > p:not([role="alert"]), .harness-review-only .harness-layout > nav { display: none; }
+.harness-review-only .harness-layout { grid-template-columns: minmax(0,1fr); padding-top: 8px; }
+@media (max-height:850px) and (min-width:1001px) {
+  .workbench-grid.project-chat-layout > .project-chat { height:calc(100dvh - 220px); min-height:0; gap:4px; }
+  .project-chat .project-chat-progress { display:flex; flex:none; overflow-x:auto; }
+  .project-chat .project-chat-progress li { flex:0 0 100px; padding:4px; }
+  .project-chat > .harness-actions button { padding:6px 10px; }
+  .project-chat .assistant-composer > label:first-child { grid-template-columns:auto minmax(0,1fr); align-items:center; }
+  .project-chat .assistant-composer > label:has(textarea) { font-size:0; gap:0; }
+  .project-chat .assistant-composer textarea { font-size:.875rem; height:48px; min-height:48px; }
+  .project-chat .assistant-composer > .project-chat-images { max-height:60px; }
+  .project-chat .assistant-composer .project-chat-image img { height:40px; width:40px; }
+  .project-chat .assistant-composer .project-chat-image { grid-template-columns:40px minmax(0,1fr) auto; }
+}
+@media(max-width: 1000px) {
+  .workbench-grid.assistant-layout.project-chat-layout { display: flex; flex-direction: column; }
+  .workbench-grid.project-chat-layout > .project-chat { order: 0; position: static; height: 80dvh; min-height: 560px; width: 100%; }
+  .workbench-grid.project-chat-layout > .document-workspace { order: 1; width: 100%; }
+}

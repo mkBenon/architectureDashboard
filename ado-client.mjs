@@ -1145,7 +1145,7 @@ export function getWikiAncestorPaths(pagePath = "") {
 
 export function buildBoardWorkItems(snapshot = {}, wikiPages = serializeSnapshotToWikiPages(snapshot)) {
   const projectReference = snapshot.projectReference ?? snapshot.projectName ?? "Architecture Workbench Project";
-  const wikiByDocumentId = new Map(wikiPages.map((page) => [page.documentId, page]));
+  const wikiByDocumentId = new Map(wikiPages.map((page) => [logicalDocumentId(page.documentId), page]));
   const visualsFor = (...documentIds) => collectVisualsForDocuments(snapshot.documents ?? [], documentIds);
   const wikiUrlFor = (documentId) => {
     const page = wikiByDocumentId.get(documentId);
@@ -1233,7 +1233,19 @@ export function buildBoardWorkItems(snapshot = {}, wikiPages = serializeSnapshot
     },
   ];
 
-  for (const requirement of extractNumberedRows(findDocument(snapshot, "brs"), "Business Requirements")) {
+  const structuredRequirements = snapshot.requirementRecords ?? [];
+  for (const requirement of structuredRequirements) {
+    const business = requirement.kind === "business", documentId = business ? "brs" : "frs";
+    const criteria = (snapshot.acceptanceCriteria ?? []).filter(criterion => criterion.requirementId === requirement.id);
+    const parent = structuredRequirements.find(item => item.id === requirement.parentId);
+    const description = [requirement.outcome, `Owner: ${requirement.owner || "Not assigned"}`, `Priority: ${requirement.priority}`, `Review: ${requirement.status} / revision ${requirement.revision}`,
+      ...(parent ? [`Business source: ${parent.key} - ${parent.title}`] : []),
+      ...criteria.map(criterion => `${criterion.key}: ${criterion.title}\nGiven ${criterion.given}\nWhen ${criterion.when}\nThen ${criterion.then}`),
+    ].join("\n\n");
+    workItems.push({ temporaryId: `story-requirement-${requirement.id}`, title: `${requirement.key} ${requirement.title}`, type: "User Story", parentTemporaryId: business ? "feature-business" : "feature-functional", tags: [business ? "BRS" : "FRS", requirement.key, ...criteria.map(criterion => criterion.key), ...(criteria.length ? ["BDD"] : [])], description: addDiagramSection(description, visualsFor(documentId), wikiUrlFor(documentId)), visuals: visualsFor(documentId), wikiUrl: wikiUrlFor(documentId) });
+  }
+
+  for (const requirement of extractNumberedRows(findDocument(snapshot, "brs"), "Business Requirements").filter(item => !structuredRequirements.some(record => record.key === item.id))) {
     const visuals = visualsFor("brs");
     workItems.push({
       description: addDiagramSection(requirement.description, visuals, wikiUrlFor("brs")),
@@ -1247,7 +1259,7 @@ export function buildBoardWorkItems(snapshot = {}, wikiPages = serializeSnapshot
     });
   }
 
-  for (const requirement of extractNumberedRows(findDocument(snapshot, "frs"), "Functional Requirements")) {
+  for (const requirement of extractNumberedRows(findDocument(snapshot, "frs"), "Functional Requirements").filter(item => !structuredRequirements.some(record => record.key === item.id))) {
     const visuals = visualsFor("frs");
     workItems.push({
       description: addDiagramSection(requirement.description, visuals, wikiUrlFor("frs")),
@@ -2476,13 +2488,7 @@ function buildContractStories(snapshot) {
     }));
   }
 
-  return [
-    {
-      description:
-        "POST /customerOrders with default 200, 201, 400, and 401 fixtures, preprod/prod curl evidence, and parity gate.",
-      title: "Customer Order API contract test evidence",
-    },
-  ];
+  return [];
 }
 
 function findDocument(snapshot, documentId) {

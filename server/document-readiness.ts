@@ -12,6 +12,10 @@ export type DocumentReadinessValidation = {
 };
 
 const ASSISTANT_LANGUAGE_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
+  { label: "Resolve template placeholders before applying, approving or publishing.", pattern: /\{\{\s*[A-Za-z_][A-Za-z0-9_. -]*\s*\}\}/ },
+  { label: "Remove template authoring guidance before publication.", pattern: /(?:^|\n)\s*(?:#+\s*)?(?:Authoring guide|Required inputs|Completion review)\s*:?(?:\s*$|\n)/im },
+  { label: "Remove template filling instructions before publication.", pattern: /\b(?:replace every placeholder|remove the authoring guide|fill (?:in )?the (?:following )?placeholders)\b/i },
+  { label: "Remove drafting instructions from document content.", pattern: /\binstruction:\s*(rewrite|draft|create|update|replace|generate|rephrase)/i },
   { label: "Remove follow-up offers such as 'If you want'.", pattern: /\bif\s+you\s+want\b/i },
   { label: "Remove first-person assistant wording such as 'I can'.", pattern: /\bi\s+(?:can|would|will|have|reviewed|prepared|recommend)\b/i },
   { label: "Remove preference questions such as 'Which do you prefer'.", pattern: /\bwhich\s+do\s+you\s+prefer\b/i },

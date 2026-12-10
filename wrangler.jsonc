@@ -47,5 +47,5 @@
   // Secrets (set with `npx wrangler secret put <NAME>`):
   //   OPENAI_API_KEY, ADO_PAT, WEBHOOK_SECRET
   // Plain vars can go in a "vars" block, e.g.:
-  // "vars": { "OPENAI_MODEL": "gpt-5.6-luna", "OPENAI_BETA_RESPONSES_MODEL": "gpt-5.6-luna", "AUTH_REQUIRED": "false" }
+  // "vars": { "OPENAI_MODEL": "gpt-6.1-sol", "OPENAI_BETA_RESPONSES_MODEL": "gpt-6.1-sol", "AUTH_REQUIRED": "false" }
 }

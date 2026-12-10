@@ -14,7 +14,7 @@ export type WorkQueueTask = {
   detail: string;
   documentId?: string;
   id: string;
-  kind: "clarification" | "proposal" | "readiness" | "monitor" | "review";
+  kind: "start" | "clarification" | "proposal" | "readiness" | "monitor" | "review";
   sectionId?: string;
   severity: "critical" | "warning" | "info";
   stageKey: StageKey;
@@ -63,6 +63,11 @@ export function getProjectWorkQueue(db: WorkbenchDb, projectId: string, role = "
   }
 
   for (const stage of stageOrder) {
+    if (readiness.stages[stage].status === "not_started") {
+      const document = documents.find((item) => item.stageKey === stage && (role !== "Functional Analyst" || stage !== "business" || logicalArtifactId(item.id) === "frs"));
+      if (document) tasks.push({ id: `start:${stage}`, stageKey: stage, kind: "start", severity: "info", documentId: document.id, sectionId: document.sections[0]?.id, title: `Start ${document.type}`, detail: `Add source material or draft ${document.sections[0]?.title ?? "the first section"}.` });
+      continue;
+    }
     for (const blocker of readiness.stages[stage].blockers) {
       tasks.push({
         detail: blocker.message,
@@ -79,6 +84,7 @@ export function getProjectWorkQueue(db: WorkbenchDb, projectId: string, role = "
 
   for (const finding of computeProjectFindings(db, projectId)) {
     const stageKey = asStageKey(finding.stageKey) ?? resolveStageForDocument(finding.documentId, documents) ?? "business";
+    if (readiness.stages[stageKey].status === "not_started") continue;
     tasks.push({
       detail: finding.detail || finding.title,
       documentId: finding.documentId,

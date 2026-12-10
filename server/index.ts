@@ -2,6 +2,10 @@ import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import "dotenv/config";
+import { exportDocument } from "./document-export.js";
+import { registerTemplateRoutes } from "./template-routes.js";
+import { approveRequirement, getRequirementWorkbench, updateCriterion, updateRequirement } from "./requirements-service.js";
+import { approveStandardsPolicy, draftStandardsPolicy, listStandardsPolicies } from "./standards-policies.js";
 import Fastify, { type FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -49,11 +53,14 @@ import {
   listMonitorFindings,
   generateBddFromRequirements,
   generateQaFromRequirements,
+  previewQaGeneration,
   GLOBAL_STANDARDS_SCOPE_ID,
   getDocument,
   getDefaultProjectId,
   getApiContractState,
   getProject,
+  getSection,
+  getUpload,
   getProposedAction,
   getQaEvidence,
   getQaTestRun,
@@ -68,6 +75,7 @@ import {
   listInboxActions,
   listStandardsDocuments,
   listDocuments,
+  logicalArtifactId,
   listProjects,
   patchSection,
   rejectProposedAction,
@@ -97,10 +105,12 @@ import {
   updateProject,
   updateDocumentQualityCheck,
   updateQaTestCase,
+  updateQaDefect,
+  recordQaSignOff,
   updateReferenceMaterial,
   updateSectionVisual,
 } from "./db.js";
-import { hasStageCapability, type WorkbenchCapability, type WorkbenchStageKey } from "../shared/role-capabilities.js";
+import { hasDocumentCapability, hasStageCapability, type WorkbenchCapability, type WorkbenchStageKey } from "../shared/role-capabilities.js";
 import { attemptApproval, attemptSectionApproval, validateDocumentGate } from "./governance.js";
 import { assertAdoWebhookSecret, handleAdoWebhook, handleAdoWebhookIntake } from "./ado-webhook.js";
 import {
@@ -114,6 +124,8 @@ import { checkBrsCompleteness, checkBrsFrsCoverage } from "./business-alignment.
 import { runProjectMonitorScan, startMonitorScheduler } from "./monitor.js";
 import { computeProjectReadiness } from "./readiness.js";
 import { getProjectWorkQueue } from "./work-queue.js";
+import { listArchitectureViews, saveArchitectureView } from "./architecture-views.js";
+import { acceptContractRisk, attachContractRiskEvidence, listContractRuns, recordContractRun, saveContractDraft } from "./contract-lifecycle.js";
 import { listOkfSkills, selectOkfSkillsForContext, validateOkfSkillBundle, writeOkfSkillRevision } from "./okf-skills.js";
 import { subscribeWorkbenchEvents } from "./events.js";
 import { createMockAdoFetch, isAdoMockMode } from "./ado-mock.js";
@@ -127,11 +139,15 @@ import {
 } from "./document-readiness.js";
 import { indexUploadWithOpenAI } from "./openai-files.js";
 import { streamAssistantResponse } from "./openai-service.js";
+import { registerHarnessRoutes, harnessEnabled, assertLocalHarness } from "./harness/routes.js";
+import { ensureHarnessStorage, command as harnessCommand, getRun as getHarnessRun, expectVersion as expectHarnessVersion, writeRun as writeHarnessRun } from "./harness/store.js";
 import { triageWebhookCommentAction } from "./comment-triage.js";
 import { extractTextFromUploadFile } from "./document-text.js";
 import type { ChatContext, ReferenceMaterial, SectionStatus, SectionVisualDraft, StageKey } from "./types.js";
 
+assertLocalHarness(process.env.API_HOST ?? (harnessEnabled() ? "127.0.0.1" : "0.0.0.0"));
 const db = createDatabase();
+if (harnessEnabled()) ensureHarnessStorage(db);
 const app = Fastify({
   logger: {
     level: process.env.LOG_LEVEL ?? "info",
@@ -175,6 +191,13 @@ app.addHook("onRequest", async (request, reply) => {
   }
   reply.status(401).send({ authRequired: true, error: "Authentication is required for this workbench API." });
 });
+
+app.addHook("preHandler", async request => {
+  if (request.user && request.body && typeof request.body === "object" && !Array.isArray(request.body)) {
+    (request.body as Record<string, unknown>).actorRole = request.user.role;
+  }
+});
+registerHarnessRoutes(app, db);
 
 function adoClientOptions() {
   return isAdoMockMode()
@@ -337,6 +360,36 @@ app.get("/api/projects", async () => ({
   projects: listProjects(db),
 }));
 
+app.get("/api/projects/:projectId/architecture-views", async (request) => {
+  const { projectId } = request.params as { projectId: string };
+  return { views: listArchitectureViews(db, projectId) };
+});
+
+app.get("/api/projects/:projectId/requirements", async request => {
+  const { projectId } = request.params as { projectId: string };
+  return getRequirementWorkbench(db, projectId);
+});
+app.post("/api/projects/:projectId/requirements", async request => {
+  const { projectId } = request.params as { projectId: string };
+  const body = (request.body ?? {}) as Parameters<typeof updateRequirement>[2] & { actorRole?: string };
+  return updateRequirement(db, projectId, body, request.user?.role ?? body.actorRole ?? String(getProject(db, projectId).current_role));
+});
+app.post("/api/projects/:projectId/acceptance-criteria", async request => {
+  const { projectId } = request.params as { projectId: string };
+  const body = (request.body ?? {}) as Parameters<typeof updateCriterion>[2] & { actorRole?: string };
+  return updateCriterion(db, projectId, body, request.user?.role ?? body.actorRole ?? String(getProject(db, projectId).current_role));
+});
+app.post("/api/projects/:projectId/requirements/:requirementId/approve", async request => {
+  const { projectId, requirementId } = request.params as { projectId: string; requirementId: string };
+  const body = (request.body ?? {}) as { revision: number; actorRole?: string };
+  return approveRequirement(db, projectId, requirementId, body.revision, request.user?.role ?? body.actorRole ?? String(getProject(db, projectId).current_role));
+});
+app.put("/api/projects/:projectId/architecture-views", async (request) => {
+  const { projectId } = request.params as { projectId: string };
+  const role = requireProjectCapability(request, projectId, "hla", "author");
+  return { views: saveArchitectureView(db, projectId, request.body as never, role) };
+});
+
 app.post("/api/projects", async (request) => {
   const body = request.body as { name?: string } | undefined;
   const project = createProject(db, body?.name ?? "New Architecture Workbench Project");
@@ -435,6 +488,8 @@ app.post("/api/documents/:documentId/sections/:sectionId/references", async (req
 
 app.post("/api/documents/:documentId/sections/:sectionId/visuals", async (request) => {
   const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  const body = (request.body ?? {}) as SectionVisualDraft & { actorRole?: string };
+  requireDocumentCapability(documentId, request.user?.role ?? body.actorRole ?? "Functional Analyst", "author");
   return {
     visual: createSectionVisual(db, {
       ...((request.body ?? {}) as SectionVisualDraft),
@@ -446,16 +501,24 @@ app.post("/api/documents/:documentId/sections/:sectionId/visuals", async (reques
 
 app.patch("/api/section-visuals/:visualId", async (request) => {
   const { visualId } = request.params as { visualId: string };
-  return { visual: updateSectionVisual(db, visualId, (request.body ?? {}) as Partial<SectionVisualDraft>) };
+  const current = getSectionVisual(db, visualId);
+  const body = (request.body ?? {}) as Partial<SectionVisualDraft> & { actorRole?: string };
+  requireDocumentCapability(current.documentId, request.user?.role ?? body.actorRole ?? "Functional Analyst", "author");
+  const { title, altText, placement, paragraphIndex, sourceText } = body;
+  return { visual: updateSectionVisual(db, visualId, Object.fromEntries(Object.entries({ title, altText, placement, paragraphIndex, sourceText }).filter(([, value]) => value !== undefined))) };
 });
 
 app.delete("/api/section-visuals/:visualId", async (request) => {
   const { visualId } = request.params as { visualId: string };
+  const current = getSectionVisual(db, visualId);
+  requireDocumentCapability(current.documentId, request.user?.role ?? (request.body as { actorRole?: string })?.actorRole ?? "Functional Analyst", "author");
   return deleteSectionVisual(db, visualId);
 });
 
 app.post("/api/section-visuals/:visualId/render", async (request) => {
   const { visualId } = request.params as { visualId: string };
+  const current = getSectionVisual(db, visualId);
+  requireDocumentCapability(current.documentId, request.user?.role ?? (request.body as { actorRole?: string })?.actorRole ?? "Functional Analyst", "author");
   return { visual: await renderSectionVisual(db, visualId) };
 });
 
@@ -466,11 +529,17 @@ app.get("/api/section-visuals/:visualId/file", async (request, reply) => {
     throw new HttpError(404, "Visual file is not available.");
   }
   const resolvedVisualPath = path.resolve(visual.localPath);
-  const visualsRoot = path.resolve(process.cwd(), "data", "visuals");
+  const visualsRoot = visual.kind === "image" ? path.resolve(process.cwd(), "data", "uploads", visual.projectId) : path.resolve(process.cwd(), "data", "visuals");
+  if (visual.kind === "image") {
+    const upload = visual.uploadId ? getUpload(db, visual.uploadId) : undefined;
+    if (!upload || String(upload.project_id) !== visual.projectId || path.resolve(String(upload.local_path)) !== resolvedVisualPath) throw new HttpError(404, "The source image is not available in this project.");
+  }
   if (!isPathInside(resolvedVisualPath, visualsRoot) || !fs.existsSync(resolvedVisualPath)) {
     throw new HttpError(404, "Visual file was not found on disk.");
   }
   reply.header("Content-Type", visual.renderMimeType || "application/octet-stream");
+  reply.header("X-Content-Type-Options", "nosniff");
+  reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
   return reply.send(fs.createReadStream(resolvedVisualPath));
 });
 
@@ -517,23 +586,37 @@ app.get("/api/projects/:projectId/contracts", async (request) => {
   return { contracts: listApiContractStates(db, projectId) };
 });
 
+function requireProjectCapability(request: FastifyRequest, projectId: string, stage: WorkbenchStageKey, capability: WorkbenchCapability) {
+  const project = getProject(db, projectId);
+  const body = (request.body ?? {}) as { actorRole?: string };
+  const role = request.user?.role ?? body.actorRole ?? String(project.current_role);
+  if (!hasStageCapability(role, stage, capability)) throw new HttpError(403, `${role} cannot ${capability} ${stage} work.`);
+  return role;
+}
+
 app.post("/api/projects/:projectId/qa/generate-from-requirements", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
-  const body = (request.body ?? {}) as { actorRole?: string };
-  return { qa: generateQaFromRequirements(db, projectId, body.actorRole ?? "Functional Analyst") };
+  const body = (request.body ?? {}) as { actorRole?: string; preview?: boolean; sourceFingerprint?: string };
+  const role = requireProjectCapability(request, projectId, "quality", "author");
+  const preview = previewQaGeneration(db, projectId);
+  if (body.preview) return preview;
+  if (body.sourceFingerprint && body.sourceFingerprint !== preview.sourceFingerprint) throw new HttpError(409, "FRS requirements changed. Review the updated test proposals first.");
+  return { qa: generateQaFromRequirements(db, projectId, role) };
 });
 
 app.post("/api/projects/:projectId/qa/generate-bdd-from-requirements", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
   const body = (request.body ?? {}) as { actorRole?: string };
-  return { qa: generateBddFromRequirements(db, projectId, body.actorRole ?? "Functional Analyst") };
+  const role = requireProjectCapability(request, projectId, "quality", "author");
+  return { qa: generateBddFromRequirements(db, projectId, role) };
 });
 
 app.post("/api/test-cases", async (request) => {
   const body = (request.body ?? {}) as Record<string, unknown>;
   const projectId = typeof body.projectId === "string" ? body.projectId : getDefaultProjectId(db);
+  requireProjectCapability(request, projectId, "quality", "author");
   const testCase = createQaTestCase(db, projectId, body as never);
   return { qa: getQaWorkbench(db, projectId), testCase };
 });
@@ -542,16 +625,20 @@ app.patch("/api/test-cases/:testCaseId", async (request) => {
   const { testCaseId } = request.params as { testCaseId: string };
   const body = (request.body ?? {}) as { projectId?: string };
   const projectId = body.projectId ?? getDefaultProjectId(db);
+  requireProjectCapability(request, projectId, "quality", "author");
+  if (!getQaWorkbench(db, projectId).testCases.some((item) => item.id === testCaseId)) throw new HttpError(404, "Test case not found in this project.");
   const testCase = updateQaTestCase(db, testCaseId, body as never);
   return { qa: getQaWorkbench(db, projectId), testCase };
 });
 
 app.post("/api/test-runs", async (request) => {
-  const body = (request.body ?? {}) as { projectId?: string; testCaseId?: string };
+  const body = (request.body ?? {}) as { projectId?: string; testCaseId?: string; status?: string; environment?: string; actualResult?: string };
   if (!body.testCaseId) {
     throw new HttpError(400, "testCaseId is required.");
   }
   const projectId = body.projectId ?? getDefaultProjectId(db);
+  requireProjectCapability(request, projectId, "quality", "author");
+  if (!["passed", "failed", "blocked", "skipped"].includes(body.status ?? "") || typeof body.environment !== "string" || !body.environment.trim() || typeof body.actualResult !== "string" || !body.actualResult.trim()) throw new HttpError(400, "Record the run result, environment and actual observations.");
   const run = createQaTestRun(db, request.body as never);
   return { qa: getQaWorkbench(db, projectId), run };
 });
@@ -559,6 +646,7 @@ app.post("/api/test-runs", async (request) => {
 app.post("/api/test-runs/:runId/evidence", async (request) => {
   const { runId } = request.params as { runId: string };
   const run = getQaTestRun(db, runId);
+  requireProjectCapability(request, run.projectId, "quality", "author");
   const fields: Record<string, string> = {};
   let storedFile:
     | {
@@ -630,6 +718,7 @@ app.post("/api/test-evidence", async (request) => {
     throw new HttpError(400, "testCaseId is required.");
   }
   const projectId = body.projectId ?? getDefaultProjectId(db);
+  requireProjectCapability(request, projectId, "quality", "author");
   const evidence = createQaTestEvidence(db, request.body as never);
   return { evidence, qa: getQaWorkbench(db, projectId) };
 });
@@ -660,8 +749,23 @@ app.post("/api/defects", async (request) => {
     throw new HttpError(400, "testCaseId is required.");
   }
   const projectId = body.projectId ?? getDefaultProjectId(db);
+  requireProjectCapability(request, projectId, "quality", "author");
   const defect = createQaDefect(db, request.body as never);
   return { defect, qa: getQaWorkbench(db, projectId) };
+});
+
+app.patch("/api/projects/:projectId/defects/:defectId", async (request) => {
+  const { projectId, defectId } = request.params as { projectId: string; defectId: string };
+  const role = requireProjectCapability(request, projectId, "quality", "author");
+  const defect = updateQaDefect(db, projectId, defectId, request.body as never, role);
+  return { defect, qa: getQaWorkbench(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/qa/sign-off", async (request) => {
+  const { projectId } = request.params as { projectId: string };
+  const role = requireProjectCapability(request, projectId, "quality", "approve");
+  const body = request.body as { evidenceId: string; rationale: string; environment: string };
+  return { signoff: recordQaSignOff(db, projectId, { ...body, actorRole: role }), qa: getQaWorkbench(db, projectId) };
 });
 
 app.get("/api/projects/:projectId/section-versions", async (request) => {
@@ -886,16 +990,25 @@ app.post("/api/chat/sessions/:sessionId/stream", async (request, reply) => {
 
 app.post("/api/chat/actions/:actionId/apply", async (request) => {
   const { actionId } = request.params as { actionId: string };
-  const body = (request.body ?? {}) as { actorRole?: string; documentId?: string; sectionId?: string };
+  const body = (request.body ?? {}) as { actorRole?: string; documentId?: string; sectionId?: string; expectedRunVersion?: number; expectedReviewRevision?: number };
   const actorRole = body.actorRole ?? "Functional Analyst";
   const action = getProposedAction(db, actionId);
   const documentId = body.documentId ?? action.payload.documentId ?? action.payload.targetDocumentId;
   if (documentId) {
     requireDocumentCapability(documentId, actorRole, "author");
   }
+  if (action.payload.harnessSource) {
+    if (!harnessEnabled()) throw new HttpError(409, "Enable the local harness before applying its proposals.");
+    const projectId = String(action.projectId);
+    return harnessCommand(db, projectId, String(request.headers["idempotency-key"] ?? ""), { actionId, actorRole, version: body.expectedRunVersion }, () => {
+      expectHarnessVersion(getHarnessRun(db, projectId, action.payload.harnessSource!.runId), Number(body.expectedRunVersion));
+      return applyProposedAction(db, actionId, actorRole);
+    });
+  }
   return applyProposedActionAndRenderVisuals(db, actionId, actorRole, {
     documentId: body.documentId,
     sectionId: body.sectionId,
+    expectedReviewRevision: body.expectedReviewRevision,
   });
 });
 
@@ -907,8 +1020,21 @@ app.post("/api/chat/actions/:actionId/triage-comment", async (request) => {
 
 app.post("/api/chat/actions/:actionId/reject", async (request) => {
   const { actionId } = request.params as { actionId: string };
-  const body = (request.body ?? {}) as { actorRole?: string };
-  return rejectProposedAction(db, actionId, body.actorRole ?? "Functional Analyst");
+  const body = (request.body ?? {}) as { actorRole?: string; expectedRunVersion?: number };
+  const action = getProposedAction(db, actionId), actorRole = request.user?.role ?? body.actorRole ?? "Functional Analyst";
+  if (action.payload.harnessSource && action.payload.documentId) {
+    if (!harnessEnabled()) throw new HttpError(409, "Enable the local harness before reviewing its proposals.");
+    requireDocumentCapability(action.payload.documentId, actorRole, "review");
+    return harnessCommand(db, String(action.projectId), String(request.headers["idempotency-key"] ?? ""), { kind: "reject", actionId, actorRole, version: body.expectedRunVersion }, () => {
+      const run = getHarnessRun(db, String(action.projectId), action.payload.harnessSource!.runId);
+      expectHarnessVersion(run, Number(body.expectedRunVersion));
+      const rejected = rejectProposedAction(db, actionId, actorRole);
+      run.status = "waiting_review"; run.reason = { code: "revision_requested", message: "The proposal was rejected; it is not complete.", nextAction: "Provide revision feedback and resume, or cancel." };
+      writeHarnessRun(db, run, { type: "proposal.rejected", data: { actionId, actorRole } });
+      return rejected;
+    });
+  }
+  return rejectProposedAction(db, actionId, actorRole);
 });
 
 app.post("/api/chat/actions/:actionId/revert", async (request) => {
@@ -920,21 +1046,27 @@ app.post("/api/chat/actions/:actionId/revert", async (request) => {
 function requireDocumentCapability(documentId: string, actorRole: string, capability: WorkbenchCapability) {
   const document = getDocument(db, documentId);
   const stage = String(document.stage_key) as WorkbenchStageKey;
-  if (!hasStageCapability(actorRole, stage, capability)) {
+  if (!hasDocumentCapability(actorRole, stage, documentId, capability)) {
     throw new HttpError(403, `${actorRole} cannot ${capability} ${stage} work. Switch to an authorized role.`);
   }
   return document;
 }
 
+app.get("/api/documents/:documentId/sections/:sectionId", async request => {
+  const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
+  return { section: getSection(db, documentId, sectionId) };
+});
+
 app.patch("/api/documents/:documentId/sections/:sectionId", async (request) => {
   const { documentId, sectionId } = request.params as { documentId: string; sectionId: string };
-  const body = (request.body ?? {}) as { actorRole?: string; body?: string[] };
-  if (!Array.isArray(body.body)) {
+  const body = (request.body ?? {}) as { actorRole?: string; body?: string[]; expectedRevision?: number };
+  body.actorRole = request.user?.role ?? body.actorRole;
+  if (!Array.isArray(body.body) || !body.body.every(paragraph => typeof paragraph === "string")) {
     throw new HttpError(400, "body must be an array of section paragraphs.");
   }
   requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "author");
   return {
-    section: patchSection(db, documentId, sectionId, body.body, body.actorRole ?? "Functional Analyst"),
+    section: patchSection(db, documentId, sectionId, body.body, body.actorRole ?? "Functional Analyst", "edit", "Section text updated.", body.expectedRevision),
   };
 });
 
@@ -966,6 +1098,9 @@ app.post("/api/documents/:documentId/sections/:sectionId/status", async (request
   if (!body.status) {
     throw new HttpError(400, "status is required.");
   }
+  if (!["Draft", "AI-generated", "Reviewed", "Approved"].includes(body.status)) throw new HttpError(400, "Choose Draft, AI-generated or Reviewed.");
+  if (body.status === "Approved") throw new HttpError(400, "Use the section approval action to approve a revision.");
+  body.actorRole = request.user?.role ?? body.actorRole;
   requireDocumentCapability(
     documentId,
     body.actorRole ?? "Functional Analyst",
@@ -982,7 +1117,10 @@ app.post("/api/documents/:documentId/sections/:sectionId/approvals", async (requ
     actorRole?: string;
     comment?: string;
     decision?: string;
+    expectedRevision?: number;
   };
+  if (body.decision && !["approved", "changes requested", "rejected"].includes(body.decision)) throw new HttpError(400, "Choose approved or changes requested.");
+  if (body.decision && body.decision !== "approved" && !body.comment?.trim()) throw new HttpError(400, "Add a reason for the requested changes.");
   requireDocumentCapability(documentId, body.actorRole ?? "Functional Analyst", "approve");
   const result = attemptSectionApproval(db, {
     actorRole: body.actorRole ?? "Functional Analyst",
@@ -990,6 +1128,7 @@ app.post("/api/documents/:documentId/sections/:sectionId/approvals", async (requ
     decision: body.decision ?? "approved",
     documentId,
     sectionId,
+    expectedRevision: body.expectedRevision,
   });
   if (!result.validation.pass) {
     reply.status(409);
@@ -1029,10 +1168,21 @@ app.get("/api/projects/:projectId/audit-events", async (request) => {
   return { auditEvents: listAuditEvents(db, projectId) };
 });
 
+app.get("/api/documents/:documentId/export", async (request, reply) => {
+  const { documentId } = request.params as { documentId: string };
+  const { format = "markdown" } = request.query as { format?: string };
+  const result = exportDocument(db, documentId, format);
+  if (!result) throw new HttpError(400, "Choose Markdown, Word-compatible document, or Print/PDF.");
+  reply.type(result.contentType);
+  reply.header("Content-Disposition", `${format === "print" ? "inline" : "attachment"}; filename="${result.filename}"`);
+  return reply.send(result.body);
+});
+
 app.post("/api/projects/:projectId/uploads", async (request) => {
   const { projectId: rawProjectId } = request.params as { projectId: string };
   const projectId = rawProjectId === "default" ? getDefaultProjectId(db) : rawProjectId;
   getProject(db, projectId);
+  if (projectId === GLOBAL_STANDARDS_SCOPE_ID) requireStandardsAdmin(request);
   const upload = await request.file();
 
   if (!upload) {
@@ -1083,7 +1233,37 @@ app.get("/api/standards-documents", async (request) => {
   };
 });
 
+app.get("/api/standards/policies", async () => ({ versions: listStandardsPolicies(db) }));
+registerTemplateRoutes(app, db, requireStandardsAdmin);
+app.post("/api/standards/policies", async request => {
+  requireStandardsAdmin(request);
+  const body = (request.body ?? {}) as { config?: unknown; baseVersion: number };
+  const versions = draftStandardsPolicy(db, body.config, body.baseVersion);
+  createAuditEvent(db, { actorRole: "Admin", projectId: GLOBAL_STANDARDS_SCOPE_ID, action: "standards.policy.drafted", targetType: "standards_policy", targetId: String(versions[0].version), details: { baseVersion: body.baseVersion } });
+  return { versions };
+});
+app.post("/api/standards/policies/:version/approve", async request => {
+  requireStandardsAdmin(request);
+  const version = Number((request.params as { version: string }).version);
+  return db.transaction(() => {
+    const versions = approveStandardsPolicy(db, version);
+    const active = versions.find(item => item.version === version)!;
+    const document = listDocuments(db, GLOBAL_STANDARDS_SCOPE_ID).find(item => logicalArtifactId(item.id) === "standards-os")!;
+    const section = document.sections.find(item => /quality rules/i.test(item.title))!;
+    patchSection(db, document.id, section.id, [...section.body.filter(paragraph => !paragraph.startsWith("Policy baseline version ")), `Policy baseline version ${version}.\nQA design coverage before FRS approval: ${active.config.requireQaDesignForFrs ? "required" : "optional"}.\nHuman-reviewed eTOM mappings: ${active.config.requireApprovedMappings ? "required" : "optional"}.\nRequired architecture views, each with baseline, transition and target: ${active.config.requiredArchitectureViews.join(", ") || "project-defined"}.`], "Admin");
+    attemptSectionApproval(db, { documentId: document.id, sectionId: section.id, actorRole: "Admin" });
+    createAuditEvent(db, { actorRole: "Admin", projectId: GLOBAL_STANDARDS_SCOPE_ID, action: "standards.policy.approved", targetType: "standards_policy", targetId: String(version), details: active.config });
+    return { versions };
+  })();
+});
+
+function requireStandardsAdmin(request: FastifyRequest) {
+  const role = request.user?.role ?? request.headers["x-workbench-role"] ?? getProject(db, getDefaultProjectId(db)).current_role;
+  if (role !== "Admin") throw new HttpError(403, "Only Admin can change global standards files. Specialists can view and download them.");
+}
+
 async function createGlobalStandardsDocumentFromUpload(request: FastifyRequest) {
+  requireStandardsAdmin(request);
   getProject(db, GLOBAL_STANDARDS_SCOPE_ID);
   const upload = await request.file();
 
@@ -1127,6 +1307,7 @@ app.post("/api/standards-documents", async (request) => {
 });
 
 app.patch("/api/standards-documents/:standardsDocumentId", async (request) => {
+  requireStandardsAdmin(request);
   const { standardsDocumentId } = request.params as { standardsDocumentId: string };
   const body = (request.body ?? {}) as {
     category?: "templates" | "patterns";
@@ -1143,6 +1324,7 @@ app.patch("/api/standards-documents/:standardsDocumentId", async (request) => {
 });
 
 app.put("/api/standards-documents/:standardsDocumentId/file", async (request) => {
+  requireStandardsAdmin(request);
   const { standardsDocumentId } = request.params as { standardsDocumentId: string };
   const current = getStandardsDocumentFile(db, standardsDocumentId).document;
   const upload = await request.file();
@@ -1174,6 +1356,7 @@ app.put("/api/standards-documents/:standardsDocumentId/file", async (request) =>
 });
 
 app.delete("/api/standards-documents/:standardsDocumentId", async (request) => {
+  requireStandardsAdmin(request);
   const { standardsDocumentId } = request.params as { standardsDocumentId: string };
   return deleteStandardsDocument(db, standardsDocumentId);
 });
@@ -1201,19 +1384,38 @@ app.post("/api/contracts/compare", async (request) => {
   };
   const result = compareOpenApiDocuments(body.preprodOpenApi, body.prodOpenApi);
   if (body.projectId && body.contractId) {
-    const existing = getApiContractState(db, body.projectId, body.contractId);
-    const riskAccepted = existing?.riskAccepted ?? false;
-    upsertApiContractState(db, {
-      data: body.contract ?? { id: body.contractId },
-      id: body.contractId,
-      parityStatus: riskAccepted ? "risk accepted" : result.parityStatus,
-      projectId: body.projectId,
-      riskAccepted,
-    });
-    return { ...result, parityStatus: riskAccepted ? "risk accepted" : result.parityStatus };
+    requireContractAuthor(request, body.projectId);
+    const contract = saveContractDraft(db, body.projectId, { ...body.contract, id: body.contractId, preprodOpenApi: body.preprodOpenApi, prodOpenApi: body.prodOpenApi });
+    return { ...result, contract, parityStatus: contract.parityStatus };
   }
   return result;
 });
+
+app.post("/api/projects/:projectId/contracts", async (request) => {
+  const { projectId } = request.params as { projectId: string };
+  const body = (request.body ?? {}) as { contract: Record<string, unknown>; actorRole?: string };
+  requireContractAuthor(request, projectId);
+  return { contract: saveContractDraft(db, projectId, body.contract) };
+});
+
+app.get("/api/projects/:projectId/contracts/runs", async (request) => {
+  const { projectId } = request.params as { projectId: string };
+  getProject(db, projectId);
+  return { runs: listContractRuns(db, projectId) };
+});
+
+app.post("/api/projects/:projectId/contracts/:contractId/risk-acceptance", async (request) => {
+  const { projectId, contractId } = request.params as { projectId: string; contractId: string };
+  const body = request.body as { actorRole: string; approver: string; rationale: string; fingerprint: string };
+  return { contract: acceptContractRisk(db, projectId, contractId, { ...body, actorRole: request.user?.role ?? body.actorRole }) };
+});
+
+function requireContractAuthor(request: FastifyRequest, projectId: string) {
+  const project = getProject(db, projectId);
+  const body = (request.body ?? {}) as { actorRole?: string };
+  const role = request.user?.role ?? body.actorRole ?? String(project.current_role);
+  if (!hasDocumentCapability(role, "business", "api-contracts", "author")) throw new HttpError(403, "Use the functional analyst role to edit or execute API contracts.");
+}
 
 app.post("/api/contracts/run", async (request) => {
   const body = (request.body ?? {}) as {
@@ -1222,30 +1424,50 @@ app.post("/api/contracts/run", async (request) => {
     curl?: string;
     environment?: string;
     fixture?: Record<string, unknown>;
+    projectId?: string;
+    testCaseId?: string;
+    confirmProduction?: boolean;
   };
   if (!body.baseUrl || !body.baseUrl.trim()) {
     throw new HttpError(400, "An environment baseUrl is required to run a contract test.");
   }
+  if (!body.projectId || !body.contractId || !body.testCaseId) throw new HttpError(400, "projectId, contractId and testCaseId are required.");
+  requireContractAuthor(request, body.projectId);
+  const contract = getApiContractState(db, body.projectId, body.contractId);
+  if (!contract) throw new HttpError(404, "Save this contract before running tests.");
+  if (!["preprod", "prod"].includes(body.environment ?? "")) throw new HttpError(400, "Select preprod or prod.");
+  const configuredBase = contract.data[body.environment === "prod" ? "prodBaseUrl" : "preprodBaseUrl"];
+  if (body.baseUrl !== configuredBase) throw new HttpError(409, "The execution target differs from the saved environment. Save and review the contract first.");
+  if (body.environment === "prod" && body.confirmProduction !== true) throw new HttpError(409, "Production execution requires explicit confirmation.");
+  const testCase = (Array.isArray(contract.data.testCases) ? contract.data.testCases as Array<Record<string, unknown>> : []).find(item => item.id === body.testCaseId && item.enabled !== false);
+  if (!testCase || typeof testCase.fixtureJson !== "string") throw new HttpError(400, "Choose an enabled test case saved in this contract.");
+  const savedCurl = contract.data[body.environment === "prod" ? "prodCurl" : "preprodCurl"];
+  if (typeof savedCurl !== "string" || savedCurl !== body.curl) throw new HttpError(409, "Save and review the request before executing it.");
+  let fixture: Record<string, unknown>;
+  try { fixture = JSON.parse(testCase.fixtureJson); } catch { throw new HttpError(400, "The saved test fixture is not valid JSON."); }
   const allowPrivateHosts = process.env.CONTRACT_RUNNER_ALLOW_PRIVATE_HOSTS === "true";
-  const parsedCurl = parseCurl(body.curl ?? "");
-  const requestWithFixture = applyFixtureToParsedCurl(parsedCurl, body.fixture ?? {});
+  const parsedCurl = parseCurl(savedCurl);
+  const requestWithFixture = applyFixtureToParsedCurl(parsedCurl, fixture);
   assertAllowedBaseUrl(requestWithFixture.url, body.baseUrl);
   await assertContractTargetAllowed(requestWithFixture.url, allowPrivateHosts);
   const start = performance.now();
   const response = await fetch(requestWithFixture.url, {
+    signal: AbortSignal.timeout(30_000),
     body: requestWithFixture.body,
     headers: requestWithFixture.headers,
     method: requestWithFixture.method,
     redirect: "manual",
   });
   const responseText = await response.text();
-  return buildRunResult({
+  const result = buildRunResult({
     actualStatus: response.status,
     durationMs: Math.round(performance.now() - start),
-    fixture: body.fixture ?? {},
+    fixture,
     request: requestWithFixture,
     responseText,
   });
+  const run = recordContractRun(db, body.projectId, body.contractId, body.environment!, body.testCaseId, result);
+  return { ...result, runId: run.id, createdAt: run.createdAt };
 });
 
 app.post("/api/risk-evidence", async (request) => {
@@ -1286,26 +1508,10 @@ app.post("/api/risk-evidence", async (request) => {
 
   const projectId = fields.projectId || getDefaultProjectId(db);
   const contractId = fields.contractId || `risk-${Date.now()}`;
-  const riskAccepted = Boolean(fields.riskApprover?.trim() && fields.riskRationale?.trim());
-  const existing = getApiContractState(db, projectId, contractId);
-  upsertApiContractState(db, {
-    data: {
-      ...(existing?.data ?? {}),
-      contractId,
-      evidenceFileName: evidence.fileName,
-      id: contractId,
-      name: existing?.name ?? contractId,
-      riskApprover: fields.riskApprover,
-      riskRationale: fields.riskRationale,
-    },
-    id: contractId,
-    parityStatus: riskAccepted ? "risk accepted" : "mismatch",
-    projectId,
-    riskAccepted,
-  });
+  const record = attachContractRiskEvidence(db, projectId, contractId, evidence);
   return {
-    businessRiskAccepted: riskAccepted,
-    evidenceId: contractId,
+    businessRiskAccepted: false,
+    evidenceId: record.evidenceId,
     fileName: evidence.fileName,
     receivedBytes: evidence.receivedBytes,
     stored: true,
@@ -1625,15 +1831,16 @@ function enforcePublishGate(input: unknown) {
 }
 
 function withQaSnapshot(input: unknown, projectId: string) {
-  if (!input || typeof input !== "object") {
-    return { qa: getQaWorkbench(db, projectId) };
-  }
-  const body = input as Record<string, unknown>;
-  const snapshot =
-    body.snapshot && typeof body.snapshot === "object"
-      ? { ...(body.snapshot as Record<string, unknown>), qa: getQaWorkbench(db, projectId) }
-      : { qa: getQaWorkbench(db, projectId) };
-  return { ...body, snapshot, qa: getQaWorkbench(db, projectId) };
+  const body = input && typeof input === "object" ? input as Record<string, unknown> : {};
+  const saved = getWorkbench(db, projectId);
+  const requirements = getRequirementWorkbench(db, projectId);
+  const snapshot = {
+    ...(body.snapshot && typeof body.snapshot === "object" ? body.snapshot : {}),
+    projectId, projectName: String(saved.project.name),
+    documents: saved.documents, apiContracts: listApiContractStates(db, projectId), qa: saved.qa,
+    requirementRecords: requirements.requirements, acceptanceCriteria: requirements.criteria, remoteRefs: saved.remoteRefs,
+  };
+  return { ...body, snapshot, qa: saved.qa };
 }
 
 async function prepareAdoPayloadWithRenderedVisuals(
@@ -1967,7 +2174,8 @@ function persistAdoResult(input: unknown, result: Record<string, unknown>, syncS
 }
 
 const port = Number(process.env.API_PORT ?? 5174);
-const host = process.env.API_HOST ?? "0.0.0.0";
+const host = process.env.API_HOST ?? (harnessEnabled() ? "127.0.0.1" : "0.0.0.0");
+assertLocalHarness(host);
 
 try {
   await app.listen({ host, port });

@@ -1572,7 +1572,7 @@ test("BDD fields persist and reload through QA generation", () => {
   assert.ok(reloaded);
   assert.equal(reloaded?.bddStatus, "ready");
   assert.match(reloaded?.bddGiven ?? "", /approved|eligible|test data/i);
-  assert.match(reloaded?.bddWhen ?? "", /approved|journey|contract|channel/i);
+  assert.match(reloaded?.bddWhen ?? "", /behaviour|approved|journey|contract|channel/i);
   assert.match(reloaded?.bddThen ?? "", /evidence|outcome|status/i);
   assert.ok(reloaded?.bddTags.includes("BDD"));
 
@@ -2420,6 +2420,7 @@ test("stage readiness reflects approval, pending clarification, and stage reset 
   );
   assert.ok(standardsDocuments.length > 0);
   for (const document of standardsDocuments) {
+    for (const check of document.qualityChecks) updateDocumentQualityCheck(db, document.id, check.label, "pass");
     for (const section of document.sections) {
       setSectionStatus(db, document.id, section.id, "Approved");
     }
@@ -5201,11 +5202,11 @@ test("Responses beta runtime keeps subagent text out of the visible root synthes
   assert.equal(deltas.join(""), answer);
 });
 
-test("Responses beta runtime defaults to the efficient GPT-5.6 Luna model", () => {
+test("Responses beta runtime defaults to GPT-6.1 Sol and preserves explicit overrides", () => {
   const previous = process.env.OPENAI_BETA_RESPONSES_MODEL;
   try {
     delete process.env.OPENAI_BETA_RESPONSES_MODEL;
-    assert.equal(getResponsesBetaModel(), "gpt-5.6-luna");
+    assert.equal(getResponsesBetaModel(), "gpt-6.1-sol");
     process.env.OPENAI_BETA_RESPONSES_MODEL = "gpt-5.6-terra";
     assert.equal(getResponsesBetaModel(), "gpt-5.6-terra");
   } finally {

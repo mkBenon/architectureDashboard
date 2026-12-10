@@ -12,6 +12,10 @@ import {
   type WorkbenchDb,
 } from "./db.js";
 import { validateDocumentReadyText } from "./document-readiness.js";
+import { getActiveStandardsPolicy } from "./standards-policies.js";
+import { architectureSectionMatches, listArchitectureViews } from "./architecture-views.js";
+import { listRequirementRecords } from "./requirements-store.js";
+import { getRequirementWorkbench } from "./requirements-service.js";
 
 export type GateValidation = {
   pass: boolean;
@@ -75,12 +79,26 @@ export function validateDocumentGate(db: WorkbenchDb, documentId: string): GateV
     }
   }
 
-  if (logicalDocumentId === "frs" && isFrsQaCoverageRequired(documents)) {
-    const qaGate = getQaWorkbench(db, projectId).gate;
+  if (logicalDocumentId === "frs" && (getActiveStandardsPolicy(db)?.config.requireQaDesignForFrs ?? isFrsQaCoverageRequired(documents))) {
+    const qaGate = validateQaGate(db, projectId, undefined, undefined, undefined, { designOnly: true });
     for (const reason of qaGate.reasons) {
       reasons.push(`QA coverage required before FRS approval: ${reason}`);
     }
   }
+
+  if (logicalDocumentId === "hla-pack") {
+    const policy = getActiveStandardsPolicy(db);
+    const views = db.prepare("select name from sqlite_master where type = 'table' and name = 'architecture_views'").get()
+      ? db.prepare("select view_key, state_key, body from architecture_views where project_id = ?").all(projectId) as Array<{ view_key: string; state_key: string; body: string }> : [];
+    for (const view of policy?.config.requiredArchitectureViews ?? []) {
+      for (const state of ["baseline", "transition", "target"]) {
+        if (!views.some(item => item.view_key === view && item.state_key === state && item.body.trim())) reasons.push(`Global standards require ${view} / ${state} architecture.`);
+      }
+    }
+    reasons.push(...architectureSourceBlockers(db, projectId));
+  }
+
+  if (["brs", "frs"].includes(logicalDocumentId)) reasons.push(...requirementReviewBlockers(db, projectId, logicalDocumentId));
 
   return { pass: reasons.length === 0, reasons };
 }
@@ -152,7 +170,28 @@ export function validateSectionGate(
     }
   }
 
+  if (logicalDocumentId === "hla-pack") reasons.push(...architectureSourceBlockers(db, projectId, section.title));
+  if (["brs", "frs"].includes(logicalDocumentId)) reasons.push(...requirementReviewBlockers(db, projectId, logicalDocumentId, section.title));
+
   return { pass: reasons.length === 0, reasons };
+}
+
+function architectureSourceBlockers(db: WorkbenchDb, projectId: string, sectionTitle?: string) {
+  return listArchitectureViews(db, projectId).filter(view => !sectionTitle || architectureSectionMatches(view.view, sectionTitle)).flatMap(view => [
+    ...(view.sourceStale ? [`Review changed requirements for ${view.view} / ${view.state} architecture.`] : []),
+    ...(view.unresolvedRequirementIds.length ? [`Resolve requirement links for ${view.view} / ${view.state}: ${view.unresolvedRequirementIds.join(", ")}.`] : []),
+  ]);
+}
+
+function requirementReviewBlockers(db: WorkbenchDb, projectId: string, documentKey: string, sectionTitle?: string) {
+  const kind = documentKey === "brs" ? "business" : sectionTitle && /non-functional/i.test(sectionTitle) ? "nonfunctional" : "functional";
+  if (sectionTitle && !/^(Business Requirements|Functional Requirements|Acceptance Criteria|Non-Functional Requirement References)$/i.test(sectionTitle)) return [];
+  const records = listRequirementRecords(db, projectId).filter(record => documentKey === "brs" ? record.kind === "business" : sectionTitle && !/Acceptance Criteria/i.test(sectionTitle) ? record.kind === kind : record.kind !== "business");
+  const warnings = getRequirementWorkbench(db, projectId).warnings;
+  return records.flatMap(record => [
+    ...(record.status !== "approved" ? [`Approve structured requirement ${record.key} before approving its document content.`] : []),
+    ...warnings.filter(warning => warning.startsWith(`${record.key}:`)),
+  ]);
 }
 
 export function attemptSectionApproval(
@@ -163,15 +202,21 @@ export function attemptSectionApproval(
     decision = "approved",
     documentId,
     sectionId,
+    expectedRevision,
   }: {
     actorRole?: string;
     comment?: string;
     decision?: string;
     documentId: string;
     sectionId: string;
+    expectedRevision?: number;
   },
 ) {
-  const validation = validateSectionGate(db, documentId, sectionId);
+  const validation = decision === "approved" ? validateSectionGate(db, documentId, sectionId) : { pass: true, reasons: [] as string[] };
+  if (expectedRevision !== undefined && expectedRevision !== getSection(db, documentId, sectionId).revision) {
+    validation.reasons.push("The section changed after you opened it. Review the current revision before deciding.");
+    validation.pass = false;
+  }
   const approval = createSectionApproval(db, {
     actorRole,
     comment,
@@ -181,7 +226,7 @@ export function attemptSectionApproval(
     sectionId,
   });
   const section = validation.pass
-    ? setSectionStatus(db, documentId, sectionId, "Approved", actorRole)
+    ? setSectionStatus(db, documentId, sectionId, decision === "approved" ? "Approved" : "Draft", actorRole)
     : getSection(db, documentId, sectionId);
 
   return {

@@ -1,4 +1,6 @@
-import { type ChangeEvent, type ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type ClipboardEvent, type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
+import RecordDialog, { WorkbenchDialog } from "./RecordDialog";
+import { navigateTabs } from "./tab-navigation";
 import {
   AlertTriangle,
   BadgeCheck,
@@ -14,12 +16,13 @@ import {
   ShieldCheck,
   Upload,
   X,
+  PenLine,
 } from "lucide-react";
 
 type QaPriority = "Low" | "Medium" | "High" | "Critical";
 type QaRunStatus = "not run" | "passed" | "failed" | "blocked";
 type QaCoverageStatus = "covered" | "missing" | "blocked";
-type QaActiveTab = "Coverage" | "Cases" | "Runs & Evidence" | "Defects" | "ADO";
+type QaActiveTab = "Coverage" | "Cases" | "Runs & Evidence" | "Defects" | "Sign-off" | "ADO";
 
 // Mirrors the server-side cleanScenarioTitle so rows written before the
 // title cleanup (e.g. "BDD: FR-002: Bundle purchase — happy path") also
@@ -159,6 +162,10 @@ type QaEvidence = {
 };
 
 type QaDefect = {
+  owner?: string;
+  notes?: string;
+  resolution?: string;
+  retestRunId?: string;
   adoBugWebUrl?: string;
   id: string;
   severity: QaPriority;
@@ -169,6 +176,9 @@ type QaDefect = {
 };
 
 type QaTestCase = {
+  revision: number;
+  acceptanceCriterionId?: string;
+  sourceVersion?: string;
   adoTestCaseWebUrl?: string;
   bddGiven: string;
   bddStatus: "draft" | "ready" | "approved";
@@ -191,8 +201,12 @@ type QaTestCase = {
 };
 
 type QaCoverageRow = {
+  acceptanceCriterionId?: string;
+  acceptanceCriterionKey?: string;
+  sourceStale?: boolean;
+  sourceApproved?: boolean;
   acceptanceCriteria: string;
-  apiEvidenceStatus: "covered" | "missing" | "risk accepted";
+  apiEvidenceStatus: "covered" | "missing" | "risk accepted" | "not linked";
   coverageStatus: QaCoverageStatus;
   defectStatus: "clear" | "open" | "risk accepted";
   requirementId: string;
@@ -202,6 +216,7 @@ type QaCoverageRow = {
 };
 
 type QaWorkbenchData = {
+  criteria?: Array<{ id: string; key: string; title: string; given: string; when: string; then: string; revision: number }>;
   coverageRows: QaCoverageRow[];
   defects: QaDefect[];
   evidence: QaEvidence[];
@@ -231,7 +246,7 @@ const QA_EVIDENCE_ACCEPT = [
   "text/plain",
 ].join(",");
 
-const qaTabs: QaActiveTab[] = ["Coverage", "Cases", "Runs & Evidence", "Defects", "ADO"];
+const qaTabs: QaActiveTab[] = ["Coverage", "Cases", "Runs & Evidence", "Defects", "Sign-off", "ADO"];
 const qaActiveTabPreferenceKey = "workbench.qaActiveTab";
 
 function readStoredQaTab() {
@@ -250,6 +265,9 @@ function QaWorkbench({
   projectId,
   projectReference,
   roleLabel = "QA participant",
+  selectedCaseId: contextCaseId,
+  activeTab: contextTab,
+  onSelectionChange,
 }: {
   canManage?: boolean;
   onMessage?: (message: string) => void;
@@ -258,12 +276,19 @@ function QaWorkbench({
   projectId: string;
   projectReference: string;
   roleLabel?: string;
+  selectedCaseId?: string;
+  activeTab?: string;
+  onSelectionChange?: (selection: { caseId: string; title: string; tab: string }) => void;
 }) {
   const [qa, setQa] = useState<QaWorkbenchData | undefined>();
   const [busyAction, setBusyAction] = useState("");
   const [message, setMessage] = useState("");
-  const [activeTab, setActiveTab] = useState<QaActiveTab>(() => readStoredQaTab());
-  const [selectedCaseId, setSelectedCaseId] = useState("");
+  const [activeTab, setActiveTab] = useState<QaActiveTab>(() => qaTabs.includes(contextTab as QaActiveTab) ? contextTab as QaActiveTab : readStoredQaTab());
+  const [selectedCaseId, setSelectedCaseId] = useState(contextCaseId ?? "");
+  const [dialog, setDialog] = useState<Omit<ComponentProps<typeof RecordDialog>, "onClose">>();
+  const [generationPreview, setGenerationPreview] = useState<{ sourceFingerprint: string; drafts: Array<{ scenarioTitle: string; given: string; when: string; then: string }> }>();
+  const selectionCallback = useRef(onSelectionChange);
+  selectionCallback.current = onSelectionChange;
   const evidenceInputRef = useRef<HTMLInputElement>(null);
   const [evidenceTargetRunId, setEvidenceTargetRunId] = useState("");
   const [evidencePreview, setEvidencePreview] = useState<
@@ -279,6 +304,9 @@ function QaWorkbench({
   const selectedScenario = selectedCase
     ? qa?.scenarios.find((scenario) => scenario.id === selectedCase.scenarioId)
     : undefined;
+  useEffect(() => { selectionCallback.current?.({ caseId: selectedCase?.id ?? "", title: selectedCase?.title ?? "", tab: activeTab }); }, [selectedCase?.id, selectedCase?.title, activeTab]);
+  useEffect(() => { if (qaTabs.includes(contextTab as QaActiveTab)) setActiveTab(contextTab as QaActiveTab); }, [contextTab]);
+  useEffect(() => { setSelectedCaseId(contextCaseId ?? ""); }, [contextCaseId]);
   const blockedRows = useMemo(
     () => qa?.coverageRows.filter((row) => row.coverageStatus !== "covered") ?? [],
     [qa?.coverageRows],
@@ -297,9 +325,10 @@ function QaWorkbench({
   }, [qa?.testCases]);
 
   useEffect(() => {
-    void loadQa().catch((error) => {
-      showMessage(error instanceof Error ? error.message : "QA workbench load failed.");
-    });
+    let cancelled = false;
+    setQa(undefined); setSelectedCaseId(contextCaseId ?? ""); setEvidencePreview(undefined); setEvidenceTargetRunId(""); setMessage("");
+    void fetch(`/api/projects/${projectId}/qa`).then(async response => { const result = await readJsonResponse(response); if (!response.ok) throw new Error(result.error ?? "QA could not be loaded."); return result; }).then((result) => { if (!cancelled) setQa(result.qa); }).catch((error) => { if (!cancelled) showMessage(error.message); });
+    return () => { cancelled = true; };
   }, [projectId]);
 
   useEffect(() => {
@@ -336,7 +365,7 @@ function QaWorkbench({
     };
     window.addEventListener("qa-workbench-refresh", handleRefresh);
     return () => window.removeEventListener("qa-workbench-refresh", handleRefresh);
-  }, []);
+  }, [projectId]);
 
   const showMessage = (value: string) => {
     setMessage(value);
@@ -367,7 +396,7 @@ function QaWorkbench({
   const generateFromRequirements = () =>
     runTask("generate", async () => {
       const response = await fetch(`/api/projects/${projectId}/qa/generate-from-requirements`, {
-        body: JSON.stringify({ actorRole: "Functional Analyst" }),
+        body: JSON.stringify({ actorRole: roleLabel, preview: true }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
       });
@@ -375,107 +404,63 @@ function QaWorkbench({
       if (!response.ok) {
         throw new Error(result.error ?? "Could not generate QA coverage.");
       }
-      setQa(result.qa as QaWorkbenchData);
-      showMessage("Generated QA scenarios, test cases, and test data from FRS requirements.");
+      if (!result.drafts?.length) throw new Error("Add functional requirements and their acceptance criteria to the FRS before generating coverage.");
+      setGenerationPreview(result);
     });
 
-  const generateBddFromRequirements = () =>
-    runTask("generate bdd", async () => {
-      const response = await fetch(`/api/projects/${projectId}/qa/generate-bdd-from-requirements`, {
-        body: JSON.stringify({ actorRole: "Quality Engineer" }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Could not generate BDD scenarios.");
-      }
-      setQa(result.qa as QaWorkbenchData);
-      showMessage("Generated BDD Given / When / Then coverage from FRS requirements.");
-    });
+  async function mutateQa(url: string, values: Record<string, unknown>, method = "POST") {
+    const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...values, projectId, actorRole: roleLabel }) });
+    const result = await readJsonResponse(response);
+    if (!response.ok) throw new Error(result.error ?? "QA update failed.");
+    if (result.qa) setQa(result.qa);
+    window.dispatchEvent(new CustomEvent("workbench-project-refresh"));
+    return result;
+  }
 
-  const createMissingCoverageCase = () =>
-    runTask("create test case", async () => {
-      const target = blockedRows[0] ?? qa?.coverageRows[0];
-      if (!target) {
-        showMessage("No requirement row is available for test case creation.");
-        return;
-      }
-      const response = await fetch("/api/test-cases", {
-        body: JSON.stringify({
-          expectedResult: "The requirement outcome is verified and evidence is captured.",
-          bddGiven: `approved acceptance criteria and representative test data exist for ${target.requirementId}`,
-          bddStatus: "ready",
-          bddTags: ["BDD", "QA", target.requirementId],
-          bddThen: "the expected outcome is observed and evidence is captured against the requirement",
-          bddWhen: `the ${target.requirementTitle.toLowerCase()} behaviour is executed through the approved journey`,
-          priority: target.coverageStatus === "blocked" ? "High" : "Medium",
-          projectId,
-          requirementId: target.requirementId,
-          steps: [
-            {
-              action: `Execute the ${target.requirementTitle.toLowerCase()} journey using approved test data.`,
-              expectedResult: "The observed result matches the acceptance criteria.",
-            },
-          ],
-          title: `TC-${target.requirementId}: ${target.requirementTitle}`,
-        }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Could not create QA test case.");
-      }
-      setQa(result.qa as QaWorkbenchData);
-      setSelectedCaseId(String(result.testCase?.id ?? ""));
-      showMessage(`Created QA test case for ${target.requirementId}.`);
-    });
+  function editCase(testCase?: QaTestCase) {
+    setDialog({ title: testCase ? "Edit test case" : "Create test case", initial: {
+      title: testCase?.title ?? "", requirementId: testCase?.requirementId ?? qa?.coverageRows[0]?.requirementId ?? "",
+      acceptanceCriterionId: testCase ? testCase.acceptanceCriterionId ?? "" : qa?.coverageRows[0]?.acceptanceCriterionId ?? "",
+      priority: testCase?.priority ?? "Medium", bddGiven: testCase?.bddGiven ?? "", bddWhen: testCase?.bddWhen ?? "", bddThen: testCase?.bddThen ?? "",
+      steps: JSON.stringify(testCase?.steps.map(({ action, expectedResult }) => ({ action, expectedResult })) ?? [], null, 2),
+      dataSets: JSON.stringify(testCase?.dataSets ?? [], null, 2),
+    }, fields: [
+      { name: "title", label: "Test case title", required: true }, { name: "requirementId", label: "Requirement ID", required: true },
+      ...(qa?.criteria?.length ? [{ name: "acceptanceCriterionId", label: "Acceptance criterion", kind: "select" as const, options: [{ value: "", label: "No structured criterion" }, ...qa.coverageRows.filter(row => row.acceptanceCriterionId).map(row => ({ value: row.acceptanceCriterionId!, label: `${row.requirementId} / ${row.acceptanceCriterionKey}: ${row.requirementTitle}` }))] }] : []),
+      { name: "priority", label: "Priority", kind: "select", options: ["Low", "Medium", "High", "Critical"].map(value => ({ value, label: value })) },
+      { name: "bddGiven", label: "Given", kind: "textarea", required: true }, { name: "bddWhen", label: "When", kind: "textarea", required: true }, { name: "bddThen", label: "Then", kind: "textarea", required: true },
+      { name: "steps", label: "Steps (JSON)", kind: "textarea" }, { name: "dataSets", label: "Test data sets (JSON)", kind: "textarea" },
+    ], onSave: async (values) => {
+      const steps = JSON.parse(values.steps || "[]"), dataSets = JSON.parse(values.dataSets || "[]");
+      if (!Array.isArray(steps) || !Array.isArray(dataSets)) throw new Error("Steps and data sets must be JSON arrays.");
+      const linked = qa?.coverageRows.find(row => row.acceptanceCriterionId === values.acceptanceCriterionId);
+      const result = await mutateQa(testCase ? `/api/test-cases/${encodeURIComponent(testCase.id)}` : "/api/test-cases", { ...values, requirementId: linked?.requirementId ?? values.requirementId, acceptanceCriterionId: values.acceptanceCriterionId, steps, dataSets, expectedRevision: testCase?.revision, expectedResult: values.bddThen, preconditions: values.bddGiven }, testCase ? "PATCH" : "POST");
+      setSelectedCaseId(result.testCase.id); setActiveTab("Cases");
+    } });
+  }
 
-  const recordRun = (testCase: QaTestCase, status: Exclude<QaRunStatus, "not run">) =>
-    runTask(status === "passed" ? "record pass" : "record issue", async () => {
-      const response = await fetch("/api/test-runs", {
-        body: JSON.stringify({
-          actualResult:
-            status === "passed"
-              ? "Observed result matched the expected result."
-              : "Observed result did not satisfy the expected result.",
-          environment: "preprod",
-          projectId,
-          status,
-          testCaseId: testCase.id,
-        }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Could not record QA run.");
-      }
-      setQa(result.qa as QaWorkbenchData);
-      showMessage(`${testCase.title} marked ${status}.`);
+  function openRunDialog(testCase: QaTestCase, status: "passed" | "failed") {
+    setDialog({ title: "Record manual run", submitLabel: "Record result", initial: { status, environment: "preprod", actualResult: "" },
+      fields: [{ name: "status", label: "Result", kind: "select", options: ["passed", "failed", "blocked"].map(value => ({ value, label: value })) }, { name: "environment", label: "Environment", required: true }, { name: "actualResult", label: "Actual result and observations", kind: "textarea", required: true }],
+      onSave: async (values) => { await mutateQa("/api/test-runs", { ...values, testCaseId: testCase.id }); setActiveTab("Runs & Evidence"); },
     });
+  }
 
-  const attachEvidence = (testCase: QaTestCase) =>
-    runTask("attach evidence", async () => {
-      const response = await fetch("/api/test-evidence", {
-        body: JSON.stringify({
-          evidenceType: "note",
-          fileName: `${testCase.id}-uat-signoff.md`,
-          notes: `UAT sign-off evidence note for ${testCase.title}.`,
-          projectId,
-          testCaseId: testCase.id,
-        }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Could not attach QA evidence.");
-      }
-      setQa(result.qa as QaWorkbenchData);
-      showMessage(`Evidence attached for ${testCase.title}.`);
+  function openDefectDialog(testCase: QaTestCase, defect?: QaDefect) {
+    const runs = testCase.runs.filter(run => run.status === "passed");
+    setDialog({ title: defect ? "Triage and retest defect" : "Log defect", initial: { title: defect?.title ?? "", severity: defect?.severity ?? "High", owner: defect?.owner ?? "", notes: defect?.notes ?? "", status: defect?.status ?? "open", resolution: defect?.resolution ?? "", retestRunId: defect?.retestRunId ?? "" },
+      fields: [{ name: "title", label: "Defect title", required: true }, { name: "severity", label: "Severity", kind: "select", options: ["Low", "Medium", "High", "Critical"].map(value => ({ value, label: value })) }, { name: "owner", label: "Assigned owner" }, { name: "notes", label: "Reproduction steps and observations", kind: "textarea", required: true },
+        ...(defect ? [{ name: "status", label: "Status", kind: "select" as const, options: ["open", "triaged", "fixed", "retested", "closed", "risk accepted"].map(value => ({ value, label: value })) }, { name: "resolution", label: "Resolution or risk acceptance rationale", kind: "textarea" as const }, { name: "retestRunId", label: "Passing retest", kind: "select" as const, options: [{ value: "", label: "Select a retest" }, ...runs.map(run => ({ value: run.id, label: `${run.environment} · ${new Date(run.createdAt).toLocaleString()}` }))] }] : []),
+      ], onSave: async (values) => { await mutateQa(defect ? `/api/projects/${projectId}/defects/${defect.id}` : "/api/defects", { ...values, testCaseId: testCase.id }, defect ? "PATCH" : "POST"); setActiveTab("Defects"); },
     });
+  }
+
+  const attachEvidence = (testCase: QaTestCase) => setDialog({
+    title: "General UAT evidence note", submitLabel: "Save note",
+    initial: { fileName: "", notes: "" },
+    fields: [{ name: "fileName", label: "Evidence title", required: true }, { name: "notes", label: "Observations and context", kind: "textarea", required: true }],
+    onSave: async values => { await mutateQa("/api/test-evidence", { ...values, evidenceType: "note", testCaseId: testCase.id }); },
+  });
 
   const openEvidencePicker = (runId: string) => {
     setEvidenceTargetRunId(runId);
@@ -558,27 +543,6 @@ function QaWorkbench({
     });
   };
 
-  const logDefect = (testCase: QaTestCase) =>
-    runTask("log defect", async () => {
-      const response = await fetch("/api/defects", {
-        body: JSON.stringify({
-          projectId,
-          severity: "High",
-          status: "triaged",
-          testCaseId: testCase.id,
-          title: `${testCase.title} failed QA validation`,
-        }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      const result = await readJsonResponse(response);
-      if (!response.ok) {
-        throw new Error(result.error ?? "Could not log QA defect.");
-      }
-      setQa(result.qa as QaWorkbenchData);
-      showMessage(`Logged defect for ${testCase.title}.`);
-    });
-
   const pushTestPlansToAdo = () =>
     runTask("ado test plans", async () => {
       const response = await fetch("/api/ado/test-plans/push", {
@@ -624,19 +588,19 @@ function QaWorkbench({
         </div>
         {qa.coverageRows.map((row) => (
           <button
-            key={row.requirementId}
+            key={`${row.requirementId}:${row.acceptanceCriterionId ?? ""}`}
             className={`qa-coverage-row ${row.coverageStatus}`}
             type="button"
             title={`${row.requirementId}: ${row.requirementTitle}`}
             onClick={() => {
-              const matching = qa.testCases.find((testCase) => testCase.requirementId === row.requirementId);
+              const matching = qa.testCases.find((testCase) => testCase.requirementId === row.requirementId && (!row.acceptanceCriterionId || testCase.acceptanceCriterionId === row.acceptanceCriterionId));
               if (matching) {
                 setSelectedCaseId(matching.id);
               }
             }}
           >
             <span className="qa-coverage-req">
-              <span className="qa-req-chip">{row.requirementId}</span>
+              <span className="qa-req-chip">{row.requirementId}{row.acceptanceCriterionKey ? ` / ${row.acceptanceCriterionKey}` : ""}</span>
               <span className="qa-coverage-title">{row.requirementTitle}</span>
             </span>
             <span className="qa-coverage-cell">
@@ -728,6 +692,7 @@ function QaWorkbench({
               {displayCaseTitle(selectedCase.title, selectedCase.requirementId)}
             </strong>
             <span>{selectedCase.priority} · {selectedCase.status}</span>
+            <button type="button" disabled={!canManage} onClick={() => editCase(selectedCase)}><PenLine size={14} /> Edit test case</button>
           </div>
           <div className="qa-detail-block">
             <span className="mini-label">Preconditions</span>
@@ -794,19 +759,15 @@ function QaWorkbench({
             </div>
           </details>
           <div className="qa-run-actions">
-            <button type="button" onClick={() => recordRun(selectedCase, "passed")} disabled={Boolean(busyAction) || !canManage}>
+            <button type="button" onClick={() => openRunDialog(selectedCase, "passed")} disabled={Boolean(busyAction) || !canManage}>
               <Play size={14} aria-hidden="true" />
-              Mark pass
-            </button>
-            <button type="button" onClick={() => recordRun(selectedCase, "failed")} disabled={Boolean(busyAction) || !canManage}>
-              <AlertTriangle size={14} aria-hidden="true" />
-              Mark fail
+              Record run
             </button>
             <button type="button" onClick={() => attachEvidence(selectedCase)} disabled={Boolean(busyAction) || !canManage}>
               <BadgeCheck size={14} aria-hidden="true" />
               Attach UAT note
             </button>
-            <button type="button" onClick={() => logDefect(selectedCase)} disabled={Boolean(busyAction) || !canManage}>
+            <button type="button" onClick={() => openDefectDialog(selectedCase)} disabled={Boolean(busyAction) || !canManage}>
               <Bug size={14} aria-hidden="true" />
               Log defect
             </button>
@@ -937,6 +898,8 @@ function QaWorkbench({
             {defect.title}
           </strong>
           <span className={`qa-status-pill ${statusPillTone(defect.status)}`}>{defect.status}</span>
+          <span>{defect.owner || "Unassigned"}</span>
+          <button type="button" disabled={!canManage} onClick={() => { const testCase = qa?.testCases.find((item) => item.id === defect.testCaseId); if (testCase) openDefectDialog(testCase, defect); }}>Triage / retest</button>
           {defect.adoBugWebUrl && (
             <a href={defect.adoBugWebUrl} target="_blank" rel="noreferrer">
               ADO
@@ -969,7 +932,7 @@ function QaWorkbench({
             <RefreshCcw size={15} aria-hidden="true" />
             Generate from FRS
           </button>
-          <button type="button" onClick={createMissingCoverageCase} disabled={Boolean(busyAction) || !canManage}>
+          <button type="button" onClick={() => editCase()} disabled={Boolean(busyAction) || !canManage}>
             <FileCheck2 size={15} aria-hidden="true" />
             Add test case
           </button>
@@ -997,7 +960,8 @@ function QaWorkbench({
         <MetricCard label="Open defects" value={String(qa.defects.filter((defect) => !["closed", "risk accepted"].includes(defect.status)).length)} />
       </div>
 
-      <div className={`qa-gate-banner ${qa.gate.pass ? "pass" : "blocked"}`}>
+      <details className={`qa-gate-banner ${qa.gate.pass ? "pass" : "blocked"}`}>
+        <summary>{qa.gate.pass ? "QA gate ready" : `${qa.gate.reasons.length} checks before execution sign-off`}</summary>
         {qa.gate.pass ? (
           <CheckCircle2 size={18} aria-hidden="true" />
         ) : (
@@ -1007,9 +971,9 @@ function QaWorkbench({
           <strong>{qa.gate.pass ? "QA gate ready" : "QA gate blocked"}</strong>
           <span>{qa.gate.pass ? "Coverage, evidence, and defect checks are complete." : qa.gate.reasons.join(" ")}</span>
         </div>
-      </div>
+      </details>
 
-      <div className="qa-tab-list" role="tablist" aria-label="QA workbench tabs">
+      <div className="qa-tab-list" role="tablist" aria-label="QA workbench tabs" onKeyDown={navigateTabs}>
         {qaTabs.map((tab) => (
           <button
             key={tab}
@@ -1018,6 +982,7 @@ function QaWorkbench({
             onClick={() => setActiveTab(tab)}
             role="tab"
             aria-selected={activeTab === tab}
+            tabIndex={activeTab === tab ? 0 : -1}
           >
             {tab}
           </button>
@@ -1047,6 +1012,17 @@ function QaWorkbench({
 
       {activeTab === "Defects" && defectsPanel}
 
+      {activeTab === "Sign-off" && <section className="qa-signoff-panel">
+        <h3>Execution and UAT sign-off</h3>
+        <ul>{qa.gate.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+        <button type="button" disabled={!["Admin", "QA Lead", "Business Lead"].includes(roleLabel)} onClick={() => setDialog({
+          title: "Record UAT sign-off", submitLabel: "Sign off current test revisions",
+          initial: { environment: "preprod", evidenceId: "", rationale: "" },
+          fields: [{ name: "environment", label: "Accepted environment", required: true }, { name: "evidenceId", label: "UAT evidence", kind: "select", required: true, options: [{ value: "", label: "Select uploaded evidence" }, ...qa.evidence.filter(item => item.localPath || item.adoWebUrl).map(item => ({ value: item.id, label: item.fileName }))] }, { name: "rationale", label: "Acceptance decision and scope", kind: "textarea", required: true }],
+          onSave: async (values) => { await mutateQa(`/api/projects/${projectId}/qa/sign-off`, values); },
+        })}><BadgeCheck size={16} /> Record UAT sign-off</button>
+      </section>}
+
       {activeTab === "ADO" && (
         <section className="qa-panel qa-ado-panel">
           <div className="qa-panel-heading">
@@ -1058,7 +1034,7 @@ function QaWorkbench({
             workbench is ready.
           </p>
           <div className="qa-run-actions">
-            <button type="button" onClick={generateBddFromRequirements} disabled={Boolean(busyAction) || !canManage}>
+            <button type="button" onClick={generateFromRequirements} disabled={Boolean(busyAction) || !canManage}>
               <GitBranch size={15} aria-hidden="true" />
               Create BDD scenarios
             </button>
@@ -1069,6 +1045,14 @@ function QaWorkbench({
           </div>
         </section>
       )}
+      {dialog && <RecordDialog {...dialog} onClose={() => setDialog(undefined)} />}
+      {generationPreview && <WorkbenchDialog title="Review generated QA scenarios" onClose={() => setGenerationPreview(undefined)}>
+        <div className="qa-proposal-list">{generationPreview.drafts.map((draft, index) => <article key={index}><h3>{draft.scenarioTitle}</h3><p><strong>Given</strong> {draft.given}</p><p><strong>When</strong> {draft.when}</p><p><strong>Then</strong> {draft.then}</p></article>)}</div>
+        <footer><button type="button" onClick={() => setGenerationPreview(undefined)}>Reject</button><button type="button" className="primary" disabled={Boolean(busyAction)} onClick={() => void runTask("apply QA scenarios", async () => {
+          await mutateQa(`/api/projects/${projectId}/qa/generate-from-requirements`, { sourceFingerprint: generationPreview.sourceFingerprint });
+          setGenerationPreview(undefined); setActiveTab("Cases"); showMessage("QA scenarios applied. Existing test designs were preserved.");
+        })}>Apply scenarios</button></footer>
+      </WorkbenchDialog>}
     </section>
   );
 }

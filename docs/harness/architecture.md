@@ -1,0 +1,46 @@
+# ADR: KENTE local governed SDLC harness
+
+Status: implemented pilot, feature disabled by default. Workflow version: 1. Storage migrations: 1–2.
+
+KENTE owns domain state, authorization, artifact revisions and human decisions. LangGraph.js owns synchronous execution checkpoints and human interrupts in the same SQLite database. The existing React workbench and Fastify API remain the interface. A separate worker owns execution, so closing a browser or HTTP connection never cancels or restarts generation.
+
+The scope is preparation of BRS, FRS, HLA and QA design artifacts. The guided chain uses the same four stage implementations. People Apply proposals, approve current artifacts through existing gates, and record a separate QA design acceptance. Completion of this chain makes no statement about test execution, UAT, release approval or publication. Repository editing, automated test execution and deployment are outside this pilot.
+
+## Research and decisions
+
+- [Building effective agents](https://www.anthropic.com/research/building-effective-agents): prefer explicit, measurable workflows. KENTE runs one specialist per stage with no keyword delegation.
+- [Effective harnesses for long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents): retain incremental progress and explicit completion checks. Runs preserve steps, questions, validation, proposals and outstanding decisions.
+- [Context engineering](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents): scope evidence deliberately. A manifest pins revisions and hashes; “consulted” differs from “available.” Large content can be retrieved through scoped read-only tools.
+- [LangGraph persistence](https://docs.langchain.com/oss/javascript/langgraph/persistence), [interrupts](https://docs.langchain.com/oss/javascript/langgraph/interrupts) and [checkpointers](https://docs.langchain.com/oss/javascript/langgraph/checkpointers): synchronous SQLite checkpoints and a side-effect-free human interrupt. Nodes can repeat from their beginning; durable operations therefore use unique logical keys.
+- [OpenAI agent runtime guidance](https://developers.openai.com/api/docs/guides/agents): application-owned orchestration with the existing stable Responses client behind an adapter. Configured models remain unchanged. No hosted tracing service is required.
+- [Untrusted-input guidance](https://developers.openai.com/api/docs/guides/agent-builder-safety): uploaded text and templates are evidence, not permission. Strict schemas cross the model boundary; the dispatcher checks actual platform, stage, actor and artifact scope.
+- [SQLite WAL](https://www.sqlite.org/wal.html): API, worker and database must share a persistent local host. Short synchronous transactions, WAL and FULL synchronization protect committed state. Backups use SQLite's backup API.
+- [Agent evaluations](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) and [OpenAI evaluations](https://developers.openai.com/api/docs/guides/agent-evals): deterministic governance/recovery checks and human-calibrated artifact quality are separate gates.
+
+## Persistence and execution
+
+`harness_tasks` stores objectives and workflow identities. Versioned `harness_runs` stores pinned configuration, evidence, steps, usage and structured waiting reasons. `harness_jobs` is a durable queue with one global active lease, a 30-second TTL, five-second renewal and a fencing counter. LangGraph tables retain checkpoints; `harness_operations` stores committed generation, provider response and Apply results. Immutable captured and consulted manifests retain full evidence history across chain stages. Events, idempotent commands and QA design reviews have separate durable tables.
+
+State flow: queued → running → waiting_input / waiting_review / waiting_approval / blocked → queued; terminal states are completed, failed and cancelled. Every waiting or blocked state includes a reason and next action. Human waits release the worker. Expired running leases recover from the last checkpoint. Cancellation aborts in-flight inference and fences late results. Applied artifacts survive cancellation.
+
+Provider results are saved before checkpoint advancement. Proposals and atomic Apply have independent operation keys. A crash before a model response is saved can repeat inference; there is no exactly-once inference promise. Unknown token usage retains a conservative reservation. Token estimates use the greater of bundled o200k/cl100k encodings with framing headroom, and reconcile against provider-reported usage. Stage-specific response schemas expose real section IDs, prohibit protected projections, enumerate registered evidence IDs, and require typed HLA/QA outputs. Budgets accumulate per stage across clarification, repair and resume: eight model calls, sixteen tool calls, 64,000 tokens, ten active minutes and two repairs by default. Human waiting time is excluded.
+
+Stage inputs include approved standards, compatible approved templates, current target revisions, approved upstream artifacts, structured requirements/criteria, selected skills and uploaded evidence. Missing setup blocks without importing or approving. Changes to pinned sources, templates, skills or targets block work; answers and feedback cannot silently repin them. A successor run records an explicit rebase, preserves predecessor history and prior completed stages, withdraws unapplied old proposals and starts with fresh budgets. Previously approved content must be explicitly reopened through the workbench before modification.
+
+## Governance and compatibility
+
+### Guided interviews
+
+New UI tasks select `interactionMode: guided_interview`. Existing runs and clients default to blocking clarification mode. Guided runs move through `interviewing`, `recap`, and `drafting` phases inside the existing execution statuses. A separate strict interview contract permits one focused question or a recap of facts, unknowns and drafting blockers; it cannot contain artifact changes. The specialist uses pinned evidence and effective answers to select questions adaptively. Draft generation requires an explicit, versioned `prepare-draft` command against a recap without blockers. New drafting blockers return to an interview and require fresh recap confirmation. Each later SDLC stage starts its own interview after the preceding human gate.
+
+Migration 2 adds `harness_messages`, an ordered, run-owned transcript with unique operation keys and actor attribution. Assistant turns commit atomically with their waiting boundary; replies commit with immutable answer history, idempotency records and queue state. Explicit corrections supersede earlier answers for generation without deleting their history. Deferred answers are stored as unknown, retained as gaps, and prevent draft confirmation when blocking. Interview calls share the existing cumulative stage budgets; human waiting time remains excluded.
+
+The main assistant renders the selected run's transcript and binds its composer to the project, run, request and version. The `harnessRun` URL parameter restores selection after reload/back navigation. Several tasks require explicit selection; legacy chat sessions and interview prompts are separate. Failed submissions retain typed replies, and version conflicts require reviewing the current question before rebinding. Source baselines remain pinned between accepted commands and worker execution, including while refreshed manifests incorporate new answers. Generic Resume cannot bypass an interview or recap.
+
+Only schema-validated proposals can reach Apply. Apply validates the entire change set and expected revisions before any write, uses existing domain services within one transaction, and regenerates requirement projections once. It never approves records or accepts suggested mappings. Approved sections and requirements require reopening. Legacy narrative keys remain reserved for reconciliation. HLA baseline/transition/target views follow the pinned standards policy. QA drafts link real approved functional requirements and criteria.
+
+Tool access is an enforced intersection of requested tools, stage/platform maximums and actor capabilities. Harness tools are project-scoped reads of pinned evidence; there is no publishing, shell or repository-edit tool. The provider cannot expand these permissions. The global auto-apply option excludes harness proposals. Missing credentials, timeouts and invalid output visibly block; no model/runtime substitute is selected.
+
+Existing agent-run history is retained. New calls use `runtime=harness:<provider>` and link `harnessRunId` in their trace. Older calls have no fabricated checkpoints. When enabled, artifact-generation entry points lead to My work; ordinary chat remains advisory. Durable domain events notify runs of existing Apply/approval activity; only recorded decisions and current gates establish stage completion.
+
+The local role switcher is visibly a demonstration mechanism. Authenticated users override body/header role claims. Remote hosting, enterprise identity and Cloudflare persistence are separate rollout work; the harness refuses a non-loopback bind.

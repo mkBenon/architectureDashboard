@@ -98,7 +98,31 @@ test("inspector remains accessible beside the document", async ({ page }) => {
   await page.goto(businessRoute);
   await page.getByRole("button", { name: "Show inspector", exact: true }).click();
   await expect(page.getByRole("button", { name: "Hide inspector", exact: true })).toHaveAttribute("aria-expanded", "true");
-  const tracks = await page.locator(".document-grid").evaluate((element) => getComputedStyle(element).gridTemplateColumns);
-  expect(tracks.split(" ")).toHaveLength(3);
+  const grid = page.locator(".document-grid");
+  await expect(grid).toBeVisible();
+  await expect.poll(() => grid.evaluate(element => {
+    const columns = Array.from(element.children).map(child => child.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
+    return new Set(columns.map(rect => Math.round(rect.left))).size;
+  })).toBe(3);
   await expect(page.getByRole("tab", { name: /References/ }).first()).toBeVisible();
 });
+
+for (const width of [390, 800, 1280]) {
+  test(`chat preserves the document and compact section navigation at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${businessRoute}&view=assistant`);
+    const section = page.getByRole("combobox", { name: "Selected document section", exact: true });
+    await expect(section).toBeVisible();
+    await section.selectOption({ label: "Business Objectives · Reviewed" });
+    await expect(page.getByRole("heading", { name: "Business Objectives", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Document review workspace", exact: true })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Stage assistant workspace", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    if (width === 1280) {
+      const canvas = await page.locator(".document-canvas").boundingBox(), assistant = await page.getByRole("complementary", { name: "Stage assistant workspace", exact: true }).boundingBox();
+      expect(canvas!.width).toBeGreaterThan(550);
+      expect(canvas!.x + canvas!.width).toBeLessThanOrEqual(assistant!.x);
+    }
+    await page.screenshot({ path: testInfo.outputPath(`chat-document-${width}.png`) });
+  });
+}

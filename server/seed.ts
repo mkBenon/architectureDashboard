@@ -687,6 +687,13 @@ export const documentsSeed: DocumentSeed[] = [
         ],
       },
       {
+        id: "operations-view",
+        title: "Operations Architecture",
+        status: "Draft",
+        badges: [],
+        body: [],
+      },
+      {
         id: "raids",
         title: "Risks, Assumptions, Issues, Dependencies",
         status: "AI-generated",

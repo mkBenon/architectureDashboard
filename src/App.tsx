@@ -4,6 +4,7 @@ import {
   type ClipboardEvent,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -58,6 +59,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import ApiContractWorkbench from "./ApiContractWorkbench";
+import ChangeWorkspace, { type ChangeProposal } from "./ChangeWorkspace";
+
 import AgentSkillDialog, { type AgentSkill, type AgentSkillDraft } from "./AgentSkillDialog";
 import {
   buildBmadPrompt,
@@ -67,15 +70,31 @@ import {
   type BmadSourceMetadata,
 } from "./bmadCatalog";
 import QaWorkbench from "./QaWorkbench";
+import ArchitectureViews from "./ArchitectureViews";
+import SectionVisualToolbar from "./SectionVisualToolbar";
+import { navigateTabs } from "./tab-navigation";
+import RequirementsWorkbench from "./RequirementsWorkbench";
+import TraceabilityWorkbench from "./TraceabilityWorkbench";
+import HarnessConversation from "./HarnessConversation";
+import ProjectChat from "./ProjectChat";
+import HarnessWorkbench, { workflowForDocument, type HarnessLaunch } from "./HarnessWorkbench";
+import type { TraceMap as TraceabilityMap, TraceTarget } from "../shared/traceability";
+import RecordDialog from "./RecordDialog";
+import StandardsPolicyEditor from "./StandardsPolicyEditor";
+import SectionContentEditor, { type SaveState } from "./SectionContentEditor";
+import { TemplateLibrary, TemplateControl } from "./TemplateWorkbench";
 import {
   defaultStageForRole,
   hasStageCapability,
+  hasDocumentCapability,
   roleTaskLabel,
   WORKBENCH_ROLES,
 } from "../shared/role-capabilities";
 
+const changeWorkspaceEnabled = (import.meta as ImportMeta & { env: Record<string, string | undefined> }).env.VITE_CHANGE_WORKSPACE === "true";
+
 type StageKey = "standards" | "business" | "hla" | "quality";
-type WorkspaceMode = "assistant" | "document" | "ado" | "actions" | "home" | "references" | "monitors" | "settings" | "skills";
+type WorkspaceMode = "pilot" | "project-chat" | "assistant" | "document" | "ado" | "actions" | "home" | "references" | "monitors" | "settings" | "skills" | "traceability";
 type SectionStatus = "Draft" | "AI-generated" | "Reviewed" | "Approved";
 type QualityState = "pass" | "warn" | "open";
 type ThemeMode = "light" | "dark";
@@ -264,7 +283,7 @@ type WorkQueueTask = {
   detail: string;
   documentId?: string;
   id: string;
-  kind: "clarification" | "proposal" | "readiness" | "monitor" | "review";
+  kind: "start" | "clarification" | "proposal" | "readiness" | "monitor" | "review";
   sectionId?: string;
   severity: "critical" | "warning" | "info";
   stageKey: StageKey;
@@ -401,6 +420,9 @@ type ProposedAction = {
   createdAt?: string;
   id: string;
   payload: {
+    harnessSource?: import("../shared/harness").HarnessProposalSource;
+    artifactChangeSet?: import("../shared/harness").ArtifactChangeSet;
+    templateSource?: { templateVersionId: string; templateId: string; version: string; checksum: string };
     assistantMessage?: string;
     body?: string[];
     autoApplied?: { at: string; initiatedByRole?: string };
@@ -440,6 +462,7 @@ type ProposedAction = {
       triagedByRole?: string;
     };
     documentDraft?: string[];
+    expectedRevision?: number;
     documentId?: string;
     documentReady?: boolean;
     documentReadyBlockers?: string[];
@@ -594,21 +617,6 @@ type SectionVersion = {
   summary: string;
 };
 
-type TraceabilityLink = {
-  fromLabel: string;
-  fromType: string;
-  id: string;
-  status: "complete" | "missing" | "blocked";
-  toLabel: string;
-  toType: string;
-};
-
-type TraceabilityMap = {
-  blockers: string[];
-  links: TraceabilityLink[];
-  nodes: Array<{ id: string; label: string; type: string }>;
-};
-
 type RailTab = "Gate" | "Traceability" | "References" | "ADO" | "Actions" | "Activity";
 type CommandAction = {
   capability?: "author" | "approve" | "publish" | "review";
@@ -631,6 +639,7 @@ const uiPreferenceKeys = {
 } as const;
 
 type SectionSyncMetadata = {
+  approvedRevision?: number;
   adoPageId?: string;
   adoPageRestUrl?: string;
   adoPageWebUrl?: string;
@@ -640,7 +649,7 @@ type SectionSyncMetadata = {
   etag?: string;
   lastPushedAt?: string;
   remoteUrl?: string;
-  syncStatus: "not posted" | "posted" | "post failed" | "remote updated";
+  syncStatus: "not posted" | "posted" | "post failed" | "remote updated" | "local changes";
 };
 
 type AdoRemoteRef = {
@@ -778,6 +787,7 @@ type WorkbenchSnapshot = {
 
 type Section = {
   id: string;
+  revision?: number;
   title: string;
   status: SectionStatus;
   body: string[];
@@ -1724,7 +1734,7 @@ const architectureStates = [
   },
 ];
 
-const exportTargets = ["Word", "PDF", "Markdown", "OpenSpec", "Azure DevOps"];
+const exportTargets = ["Word (.doc)", "Print / PDF", "Markdown", "OpenSpec", "Azure DevOps"];
 
 const functionalNeeds = [
   {
@@ -1928,6 +1938,17 @@ function readInitialUrlState(): {
   project?: string;
   section?: string;
   stage?: StageKey;
+  view?: WorkspaceMode;
+  qaCase?: string;
+  qaTab?: string;
+  qaDocuments?: boolean;
+  apiDocuments?: boolean;
+  architectureView?: string;
+  harnessRunId?: string;
+  projectReviewRunId?: string;
+  changeId?: string;
+  changeDiff?: boolean;
+  requirementId?: string;
 } {
   if (typeof window === "undefined") {
     return {};
@@ -1936,10 +1957,21 @@ function readInitialUrlState(): {
   const stageParam = params.get("stage");
   const validStages: StageKey[] = ["standards", "business", "hla", "quality"];
   return {
+    harnessRunId: params.get("harnessRun") ?? undefined,
+    projectReviewRunId: params.get("projectReview") ?? undefined,
     doc: params.get("doc") ?? undefined,
     project: params.get("project") ?? undefined,
     section: params.get("section") ?? undefined,
     stage: validStages.includes(stageParam as StageKey) ? (stageParam as StageKey) : undefined,
+    view: params.get("view") === "pilot" && changeWorkspaceEnabled ? "pilot" : ["project-chat", "assistant", "document", "ado", "actions", "home", "references", "monitors", "settings", "skills", "traceability"].includes(params.get("view") ?? "") ? params.get("view") as WorkspaceMode : undefined,
+    changeId: params.get("change") ?? undefined,
+    changeDiff: params.get("review") === "diff",
+    qaCase: params.get("case") ?? undefined,
+    qaTab: params.get("qaTab") ?? undefined,
+    qaDocuments: params.get("qaView") === "documents",
+    apiDocuments: params.get("contractView") === "documents",
+    architectureView: ["Business", "Information", "Application", "Integration", "Security", "Technology", "Deployment", "Operations"].includes(params.get("architectureView") ?? "") ? params.get("architectureView")! : undefined,
+    requirementId: params.get("record") ?? undefined,
   };
 }
 
@@ -1948,16 +1980,32 @@ function App() {
   const [activeStage, setActiveStage] = useState<StageKey>(initialUrlState.stage ?? "standards");
   const [activeDocumentId, setActiveDocumentId] = useState(initialUrlState.doc ?? "standards-os");
   const [selectedSectionId, setSelectedSectionId] = useState(initialUrlState.section ?? "standards-library");
-  const [selectedArchitectureView, setSelectedArchitectureView] = useState("Business");
+  const [selectedRequirementId, setSelectedRequirementId] = useState(initialUrlState.requirementId ?? "");
+  const [selectedArchitectureView, setSelectedArchitectureView] = useState(initialUrlState.architectureView ?? "Business");
   const [activeProjectId, setActiveProjectId] = useState(
     () => initialUrlState.project ?? readStoredString(uiPreferenceKeys.activeProjectId, "default"),
   );
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("document");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(initialUrlState.view ?? "document");
+  const [changeRoute, setChangeRoute] = useState({ id: initialUrlState.changeId ?? "", diff: Boolean(initialUrlState.changeDiff) });
+  const [qaContext, setQaContext] = useState({ caseId: initialUrlState.qaCase ?? "", tab: initialUrlState.qaTab ?? "Coverage", title: "" });
+  const [qaDocumentMode, setQaDocumentMode] = useState(initialUrlState.qaDocuments ?? false);
+  const [apiDocumentMode, setApiDocumentMode] = useState(initialUrlState.apiDocuments ?? false);
+  const [harnessEnabled, setHarnessEnabled] = useState(false);
+  const [harnessRunId, setHarnessRunId] = useState(initialUrlState.harnessRunId ?? "");
+  const [harnessLaunch, setHarnessLaunch] = useState<HarnessLaunch>();
+  useEffect(() => { let alive = true; void fetch("/api/harness/config").then(r => r.json()).then(config => { if (alive) { setHarnessEnabled(Boolean(config.enabled)); if (!config.enabled) setWorkspaceMode(mode => mode === "project-chat" ? "document" : mode); } }).catch(() => undefined); return () => { alive = false; }; }, []);
   const [backendProjectId, setBackendProjectId] = useState(activeProjectId);
+  const [projectReview, setProjectReview] = useState({ projectId: initialUrlState.project ?? activeProjectId, runId: initialUrlState.projectReviewRunId ?? "" });
+  const projectReviewRunId = projectReview.projectId === backendProjectId ? projectReview.runId : "";
+  const setProjectReviewRunId = (runId: string) => setProjectReview({ projectId: backendProjectId, runId });
   const [backendReady, setBackendReady] = useState(false);
+  const [workbenchLoadError, setWorkbenchLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const routeHydrated = useRef(false);
   const [chatSessionId, setChatSessionId] = useState("");
   const [currentRole, setCurrentRole] = useState("Functional Analyst");
   const [governanceMessage, setGovernanceMessage] = useState("");
+  const [changeRequest, setChangeRequest] = useState<{ documentId: string; sectionId: string; revision?: number; title: string }>();
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [activeLocalProcess, setActiveLocalProcess] = useState<ActiveProcess | undefined>();
@@ -1987,6 +2035,7 @@ function App() {
     Record<string, Record<string, SectionSyncMetadata>>
   >({});
   const [theme, setTheme] = useState<ThemeMode>("light");
+  const [sectionSaveState, setSectionSaveState] = useState<SaveState>("saved");
   const [draftMessage, setDraftMessage] = useState("");
   const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocument[]>([]);
   const [adoOrganizationUrl, setAdoOrganizationUrl] = useState("");
@@ -2031,6 +2080,7 @@ function App() {
     readStoredBoolean(uiPreferenceKeys.rightRailCollapsed, true),
   );
   const [rightPanelWidth, setRightPanelWidth] = useState(230);
+  useEffect(() => { if (workspaceMode === "assistant") setRightRailCollapsed(true); }, [workspaceMode]);
   const [sectionReferences, setSectionReferences] = useState<SectionReference[]>([]);
   const [sectionVersions, setSectionVersions] = useState<SectionVersion[]>([]);
   const [standardsDocuments, setStandardsDocuments] = useState<StandardsDocument[]>([]);
@@ -2053,6 +2103,8 @@ function App() {
   const assistantTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingRoleChangeRef = useRef<string>();
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const documentWorkspaceRef = useRef<HTMLElement | null>(null);
+  const previousDocumentLocationRef = useRef("");
   // Stick-to-bottom: keep the newest chat content visible while messages
   // arrive, unless the user has deliberately scrolled up to read history.
   const chatAutoScrollPinnedRef = useRef(true);
@@ -2094,6 +2146,8 @@ function App() {
     sectionStatuses[currentDocument.id]?.[selectedSection.id] ?? selectedSection.status;
   const selectedSectionBody =
     sectionBodies[currentDocument.id]?.[selectedSection.id] ?? selectedSection.body;
+  const isRequirementsSection = activeStage === "business" && ["BRS", "FRS"].includes(currentDocument.type) && /^(Business Requirements|Functional Requirements|Acceptance Criteria|Non-Functional Requirement References)$/i.test(selectedSection.title);
+  const SectionTextContainer = isRequirementsSection ? "details" : "div";
   const selectedSectionVisuals =
     sectionVisuals[currentDocument.id]?.[selectedSection.id] ?? selectedSection.visuals ?? [];
   const selectedSectionSync =
@@ -2101,10 +2155,10 @@ function App() {
     selectedSection.sync ??
     ({ syncStatus: "not posted" } satisfies SectionSyncMetadata);
   const selectedSectionAdoUrl = selectedSectionSync.adoPageWebUrl ?? selectedSectionSync.remoteUrl;
-  const canAuthorCurrentStage = hasStageCapability(currentRole, activeStage, "author");
-  const canReviewCurrentStage = hasStageCapability(currentRole, activeStage, "review");
-  const canApproveCurrentStage = hasStageCapability(currentRole, activeStage, "approve");
-  const canPublishCurrentStage = hasStageCapability(currentRole, activeStage, "publish");
+  const canAuthorCurrentStage = hasDocumentCapability(currentRole, activeStage, currentDocument.id, "author");
+  const canReviewCurrentStage = hasDocumentCapability(currentRole, activeStage, currentDocument.id, "review");
+  const canApproveCurrentStage = hasDocumentCapability(currentRole, activeStage, currentDocument.id, "approve");
+  const canPublishCurrentStage = hasDocumentCapability(currentRole, activeStage, currentDocument.id, "publish");
   const reviewedCount = currentDocument.sections.filter((section) =>
     ["Reviewed", "Approved"].includes(sectionStatuses[currentDocument.id]?.[section.id] ?? section.status),
   ).length;
@@ -2313,6 +2367,7 @@ function App() {
     const alreadySurfaced = new Set(["brs_gap", "uncovered_br"]);
     return readiness.blockers.filter((blocker) => !alreadySurfaced.has(blocker.kind));
   }, [activeStage, backendProjectId, projectReadiness]);
+  const artifactReadinessBlockers = activeStageReadinessBlockers.filter(blocker => !blocker.documentId || blocker.documentId === currentDocument.id);
   const activeProcess = useMemo(
     () =>
       activeLocalProcess ??
@@ -2582,7 +2637,20 @@ function App() {
     }
   };
 
+  const openTraceTarget = (target: TraceTarget) => {
+    setActiveStage(target.stage);
+    setActiveDocumentId(target.documentId);
+    setSelectedSectionId(target.sectionId);
+    setSelectedRequirementId(target.requirementId ?? "");
+    if (target.stage === "quality") {
+      setQaDocumentMode(false);
+      setQaContext({ caseId: target.testCaseId ?? "", tab: target.qaTab ?? "Coverage", title: "" });
+    }
+    setWorkspaceMode("document");
+  };
+
   const resetProjectScopedState = () => {
+    setHarnessLaunch(undefined);
     setChatSessionId("");
     setMessages([
       {
@@ -2637,8 +2705,9 @@ function App() {
     writeStoredPreference(uiPreferenceKeys.rightRailCollapsed, rightRailCollapsed);
   }, [rightRailCollapsed]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
+  useLayoutEffect(() => {
+    const routeDocument = documentsByStageState[activeStage].find(document => document.id === activeDocumentId);
+    if (typeof window === "undefined" || !backendReady || currentProject?.id !== backendProjectId || (activeProjectId !== "default" && activeProjectId !== backendProjectId) || !routeDocument?.sections.some(section => section.id === selectedSectionId)) {
       return;
     }
     const params = new URLSearchParams();
@@ -2648,13 +2717,29 @@ function App() {
     params.set("stage", activeStage);
     params.set("doc", activeDocumentId);
     params.set("section", selectedSectionId);
+    if (activeStage === "business" && selectedRequirementId) params.set("record", selectedRequirementId);
+    if (activeStage === "business" && logicalArtifactId(activeDocumentId) === "api-contracts" && apiDocumentMode) params.set("contractView", "documents");
+    if (workspaceMode !== "document") params.set("view", workspaceMode);
+    if (workspaceMode === "pilot" && changeRoute.id) {
+      params.set("change", changeRoute.id);
+      if (changeRoute.diff) params.set("review", "diff");
+    }
+    if (harnessRunId) params.set("harnessRun", harnessRunId);
+    if (workspaceMode === "project-chat" && projectReviewRunId) params.set("projectReview", projectReviewRunId);
+    if (activeStage === "quality") {
+      params.set("qaTab", qaContext.tab);
+      if (qaContext.caseId) params.set("case", qaContext.caseId);
+      if (qaDocumentMode) params.set("qaView", "documents");
+    }
+    if (activeStage === "hla") params.set("architectureView", selectedArchitectureView);
     const query = params.toString();
-    window.history.replaceState(
-      null,
-      "",
-      query ? `${window.location.pathname}?${query}` : window.location.pathname,
-    );
-  }, [activeDocumentId, activeStage, backendProjectId, selectedSectionId]);
+    const nextUrl = query ? `${window.location.pathname}?${query}` : window.location.pathname;
+    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+      if (routeHydrated.current) window.history.pushState(null, "", nextUrl);
+      else window.history.replaceState(null, "", nextUrl);
+    }
+    routeHydrated.current = true;
+  }, [activeDocumentId, activeStage, activeProjectId, backendProjectId, currentProject?.id, documentsByStageState, selectedSectionId, selectedRequirementId, workspaceMode, qaContext.caseId, qaContext.tab, qaDocumentMode, apiDocumentMode, selectedArchitectureView, backendReady, harnessRunId, projectReviewRunId, changeRoute]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -2671,6 +2756,15 @@ function App() {
       if (next.section) {
         setSelectedSectionId(next.section);
       }
+      setHarnessRunId(next.harnessRunId ?? "");
+      setProjectReview({ projectId: next.project ?? backendProjectId, runId: next.projectReviewRunId ?? "" });
+      setWorkspaceMode(next.view ?? "document");
+      setChangeRoute({ id: next.changeId ?? "", diff: Boolean(next.changeDiff) });
+      setSelectedRequirementId(next.requirementId ?? "");
+      setQaDocumentMode(next.qaDocuments ?? false);
+      setApiDocumentMode(next.apiDocuments ?? false);
+      setSelectedArchitectureView(next.architectureView ?? "Business");
+      if (next.stage === "quality") setQaContext({ caseId: next.qaCase ?? "", tab: next.qaTab ?? "Coverage", title: "" });
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -2699,6 +2793,7 @@ function App() {
     const loadWorkbench = async () => {
       try {
         setBackendReady(false);
+        setWorkbenchLoadError("");
         resetProjectScopedState();
         const response = await fetch(`/api/projects/${activeProjectId}/workbench`);
         const result = await readJsonResponse(response);
@@ -2723,8 +2818,11 @@ function App() {
         setBackendReady(true);
         void loadLocalProjects();
       } catch (error) {
+        if (cancelled) return;
         setBackendReady(false);
+        setWorkbenchLoadError(error instanceof Error ? error.message : "Could not load this project.");
         setGovernanceMessage(error instanceof Error ? error.message : "Could not load backend workbench.");
+        void loadLocalProjects();
       }
     };
 
@@ -2733,7 +2831,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, loadAttempt]);
 
   useEffect(() => {
     if (!backendReady) {
@@ -2847,6 +2945,23 @@ function App() {
   }, [messages, isStreaming, workspaceMode]);
 
   useEffect(() => {
+    if (!backendReady) return;
+    const location = `${currentDocument.id}:${selectedSection.id}`;
+    const previous = previousDocumentLocationRef.current;
+    previousDocumentLocationRef.current = location;
+    const workspace = documentWorkspaceRef.current;
+    if (!workspace || !previous || previous === location) return;
+    workspace.scrollTop = 0;
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      const navigationHeight = document.querySelector(".mobile-nav-strip")?.getBoundingClientRect().height ?? 0;
+      const top = workspace.getBoundingClientRect().top;
+      if (top < navigationHeight || top > window.innerHeight) {
+        window.scrollTo({ top: window.scrollY + top - navigationHeight - 12, behavior: "instant" });
+      }
+    }
+  }, [backendReady, currentDocument.id, selectedSection.id]);
+
+  useEffect(() => {
     if (!backendReady || activeStage !== "business") {
       return;
     }
@@ -2910,7 +3025,7 @@ function App() {
   }, [activeDocumentId, activeStage, documentsByStageState, selectedSectionId]);
 
   useEffect(() => {
-    if (!backendReady) {
+    if (!backendReady || (harnessEnabled && harnessRunId)) {
       return;
     }
 
@@ -2986,6 +3101,8 @@ function App() {
     currentDocument.type,
     selectedSection.id,
     selectedSection.title,
+    harnessEnabled,
+    harnessRunId,
   ]);
 
   const applyWorkbenchDocuments = (
@@ -3149,8 +3266,11 @@ function App() {
     }
     setProjectSwitcherOpen(false);
     setProjectMessage("");
+    setHarnessRunId("");
+    setProjectReviewRunId("");
     setActiveProjectId(projectId);
     setBackendProjectId(projectId);
+    setSelectedRequirementId("");
   };
 
   const createLocalProject = async () => {
@@ -3296,10 +3416,7 @@ function App() {
     pendingRoleChangeRef.current = role;
     setCurrentRole(role);
     const defaultStage = defaultStageForRole(role) as StageKey;
-    if (defaultStage !== activeStage) {
-      setActiveStage(defaultStage);
-      setWorkspaceMode("home");
-    }
+    setGovernanceMessage(`Acting as ${role}. Your current work stays open.`);
     void fetch(`/api/projects/${backendProjectId}`, {
       body: JSON.stringify({ currentRole: role }),
       headers: { "Content-Type": "application/json" },
@@ -3324,7 +3441,7 @@ function App() {
   const addPrompt = (
     prompt: string,
     attachments: UploadedDocument[] = [],
-    options: { clarificationActionId?: string; interviewMode?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
+    options: { clarificationActionId?: string; interviewMode?: boolean; templateDraftRequested?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
     target?: { documentId: string; sectionId: string; stageKey: StageKey },
   ) => {
     setWorkspaceMode("assistant");
@@ -3524,8 +3641,13 @@ function App() {
     prompt: string,
     attachments: UploadedDocument[] = [],
     target?: { documentId: string; sectionId: string; stageKey: StageKey },
-    options: { clarificationActionId?: string; interviewMode?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
+    options: { clarificationActionId?: string; interviewMode?: boolean; templateDraftRequested?: boolean; replyContextKind?: ReplyContext["kind"] } = {},
   ) => {
+    if (harnessEnabled && (options.templateDraftRequested || /^(draft|write|generate|prepare|derive|populate|fill|create|revise)\b/i.test(prompt.trim()))) {
+      setHarnessLaunch({ workflowId: workflowForDocument(target?.documentId ?? currentDocument.id), objective: prompt || `Prepare ${currentDocument.title}` });
+      setWorkspaceMode("home");
+      return;
+    }
     const userMessageId = `user-${Date.now()}`;
     const assistantMessageId = `assistant-${Date.now()}`;
     const promptText = prompt || "Use the attached documents as source material for this stage.";
@@ -3575,7 +3697,11 @@ function App() {
             clarificationActionId: options.clarificationActionId,
             currentDocumentId: promptDocumentId,
             currentRole,
+            currentTestCaseId: promptStage === "quality" && !qaDocumentMode ? qaContext.caseId : undefined,
+            currentQaTab: promptStage === "quality" && !qaDocumentMode ? qaContext.tab : undefined,
+            currentArchitectureView: promptStage === "hla" ? selectedArchitectureView : undefined,
             interviewMode: options.interviewMode ?? true,
+            templateDraftRequested: options.templateDraftRequested,
             pendingProposal: pendingProposal
               ? {
                   previewMode: pendingProposal.payload.previewMode,
@@ -3756,6 +3882,7 @@ function App() {
     if (!files.length) {
       return;
     }
+    if (activeStage === "standards" && currentRole !== "Admin") { setGovernanceMessage("Only Admin can add sources to the global standards baseline."); return; }
 
     for (const file of files) {
       const localId = `${file.name}-${file.size}-${file.lastModified}`;
@@ -3775,8 +3902,9 @@ function App() {
       try {
         const formData = new FormData();
         formData.append("file", file);
-        const uploadResponse = await fetch(`/api/projects/${backendProjectId}/uploads`, {
+        const uploadResponse = await fetch(`/api/projects/${activeStage === "standards" ? GLOBAL_STANDARDS_PROJECT_ID : backendProjectId}/uploads`, {
           body: formData,
+          headers: { "X-Workbench-Role": currentRole },
           method: "POST",
         });
         const uploadResult = await readJsonResponse(uploadResponse);
@@ -3839,6 +3967,7 @@ function App() {
 
     const response = await fetch("/api/standards-documents", {
       body: formData,
+      headers: { "X-Workbench-Role": currentRole },
       method: "POST",
     });
     const result = await readJsonResponse(response);
@@ -3858,7 +3987,7 @@ function App() {
   ) => {
     const response = await fetch(`/api/standards-documents/${standardsDocumentId}`, {
       body: JSON.stringify(patch),
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Workbench-Role": currentRole },
       method: "PATCH",
     });
     const result = await readJsonResponse(response);
@@ -3878,6 +4007,7 @@ function App() {
     formData.append("file", file, file.name);
     const response = await fetch(`/api/standards-documents/${standardsDocumentId}/file`, {
       body: formData,
+      headers: { "X-Workbench-Role": currentRole },
       method: "PUT",
     });
     const result = await readJsonResponse(response);
@@ -3898,6 +4028,7 @@ function App() {
       return;
     }
     const response = await fetch(`/api/standards-documents/${standardsDocumentId}`, {
+      headers: { "X-Workbench-Role": currentRole },
       method: "DELETE",
     });
     const result = await readJsonResponse(response);
@@ -3948,11 +4079,13 @@ function App() {
   };
 
   const updateSelectedStatus = async (status: SectionStatus) => {
+    if (sectionSaveState !== "saved") { setGovernanceMessage("Save the section before requesting a review or approval."); return; }
+    try {
     if (status === "Approved") {
       const approvalResponse = await fetch(
         `/api/documents/${currentDocument.id}/sections/${selectedSection.id}/approvals`,
         {
-        body: JSON.stringify({ actorRole: currentRole, decision: "approved" }),
+        body: JSON.stringify({ actorRole: currentRole, decision: "approved", expectedRevision: selectedSection.revision }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
         },
@@ -3981,6 +4114,14 @@ function App() {
       void refreshWorkbenchMetadata().catch(() => undefined);
     }
 
+    if (status !== "Approved") {
+      const response = await fetch(`/api/documents/${currentDocument.id}/sections/${selectedSection.id}/status`, {
+        body: JSON.stringify({ actorRole: currentRole, status }),
+        headers: { "Content-Type": "application/json" }, method: "POST",
+      });
+      const result = await readJsonResponse(response);
+      if (!response.ok) throw new Error(result.error ?? "Could not update the section status.");
+    }
     setSectionStatuses((current) => ({
       ...current,
       [currentDocument.id]: {
@@ -3988,19 +4129,9 @@ function App() {
         [selectedSection.id]: status,
       },
     }));
-    setGovernanceMessage(status === "Approved" ? "Approval recorded and section marked approved." : "");
-
-    if (status !== "Approved") {
-      void fetch(`/api/documents/${currentDocument.id}/sections/${selectedSection.id}/status`, {
-      body: JSON.stringify({ actorRole: currentRole, status }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      })
-        .then(() => refreshWorkbenchMetadata())
-        .catch(() => {
-          setGovernanceMessage("Section status changed locally, but backend persistence failed.");
-        });
-    }
+    setGovernanceMessage(status === "Approved" ? "Approval recorded for this revision." : status === "Reviewed" ? "Section saved and queued for review." : "Section reopened as a draft.");
+    void refreshWorkbenchMetadata();
+    } catch (error) { setGovernanceMessage(error instanceof Error ? error.message : "Could not update the section status."); }
   };
 
   const updateQualityCheck = async (label: string, state: QualityState) => {
@@ -4016,42 +4147,6 @@ function App() {
     }
     setGovernanceMessage(state === "pass" ? "Quality check marked reviewed." : "Quality check status updated.");
     await reloadWorkbenchSnapshot();
-  };
-
-  const updateSectionParagraph = (sectionId: string, paragraphIndex: number, value: string) => {
-    const nextBody =
-      sectionBodies[currentDocument.id]?.[sectionId] ??
-      currentDocument.sections.find((section) => section.id === sectionId)?.body ??
-      [];
-    const persistedBody = [...nextBody];
-    persistedBody[paragraphIndex] = value;
-
-    setSectionBodies((current) => {
-      const currentSectionBody =
-        current[currentDocument.id]?.[sectionId] ??
-        currentDocument.sections.find((section) => section.id === sectionId)?.body ??
-        [];
-      const nextSectionBody = [...currentSectionBody];
-      nextSectionBody[paragraphIndex] = value;
-
-      return {
-        ...current,
-        [currentDocument.id]: {
-          ...current[currentDocument.id],
-          [sectionId]: nextSectionBody,
-        },
-      };
-    });
-
-    void fetch(`/api/documents/${currentDocument.id}/sections/${sectionId}`, {
-      body: JSON.stringify({ actorRole: currentRole, body: persistedBody }),
-      headers: { "Content-Type": "application/json" },
-      method: "PATCH",
-    })
-      .then(() => refreshWorkbenchMetadata())
-      .catch(() => {
-        setGovernanceMessage("Section text changed locally, but backend persistence failed.");
-      });
   };
 
   const buildAdoSnapshot = () => {
@@ -4080,17 +4175,7 @@ function App() {
     );
 
     return {
-      apiContracts: [
-        {
-          acceptanceCriteria:
-            "Default 200, 201, 400, and 401 fixtures must pass against preprod and prod curls.",
-          linkedRequirement: "FR-002 / UC-002 Buy bundle",
-          method: "POST",
-          name: "Customer Order API",
-          parityStatus: "mismatch requires risk acceptance if not resolved",
-          path: "/customerOrders",
-        },
-      ],
+      apiContracts: [],
       generatedAt: new Date().toISOString(),
       organizationUrl: adoOrganizationUrl,
       projectId: backendProjectId,
@@ -4495,7 +4580,7 @@ function App() {
     setAdoMessage(`Applied imported ADO draft from ${draft.pagePath}.`);
   };
 
-  const applyProposedAction = async (action: ProposedAction) => {
+  const applyProposedAction = async (action: ProposedAction, expectedReviewRevision?: number) => {
     if (busyActionIds.has(action.id)) {
       return;
     }
@@ -4511,13 +4596,16 @@ function App() {
     });
 
     try {
+    const harnessVersion = action.payload.harnessSource ? (await (await fetch(`/api/projects/${backendProjectId}/harness/runs/${action.payload.harnessSource.runId}`, { headers: { "x-workbench-role": currentRole } })).json()).run?.version : undefined;
     const response = await fetch(`/api/chat/actions/${action.id}/apply`, {
       body: JSON.stringify({
         actorRole: currentRole,
         documentId: action.payload.documentId ?? currentDocument.id,
         sectionId: action.payload.sectionId ?? selectedSection.id,
+        expectedRunVersion: harnessVersion,
+        expectedReviewRevision,
       }),
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(action.payload.harnessSource ? { "Idempotency-Key": crypto.randomUUID() } : {}) },
       method: "POST",
     });
     const result = await readJsonResponse(response);
@@ -4526,6 +4614,7 @@ function App() {
       const blockers = Array.isArray(result.blockers) ? ` ${result.blockers.join(" ")}` : "";
       setGovernanceMessage(`${result.error ?? "Could not apply proposed action."}${blockers}`);
       pushProcessResult("applying_action", "Apply blocked", "error", result.error ?? "Governance validation blocked the action.");
+      if (response.status === 409 && action.payload.templateSource) await reloadWorkbenchSnapshot();
       return;
     }
 
@@ -4757,6 +4846,8 @@ function App() {
     });
     try {
     const response = await fetch(`/api/section-visuals/${visual.id}/render`, {
+      body: JSON.stringify({ actorRole: currentRole }),
+      headers: { "Content-Type": "application/json" },
       method: "POST",
     });
     const result = await readJsonResponse(response);
@@ -4821,9 +4912,15 @@ function App() {
       ],
     });
     try {
+    let expectedRunVersion: number | undefined;
+    if (action.payload.harnessSource) {
+      const state = await fetch(`/api/projects/${activeProjectId}/harness/runs/${action.payload.harnessSource.runId}`, { headers: { "x-workbench-role": currentRole } });
+      if (!state.ok) throw new Error("Could not load the current harness review state.");
+      expectedRunVersion = (await state.json()).run.version;
+    }
     const response = await fetch(`/api/chat/actions/${action.id}/reject`, {
-      body: JSON.stringify({ actorRole: currentRole }),
-      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actorRole: currentRole, expectedRunVersion }),
+      headers: { "Content-Type": "application/json", ...(action.payload.harnessSource ? { "Idempotency-Key": crypto.randomUUID() } : {}) },
       method: "POST",
     });
 
@@ -5027,11 +5124,65 @@ function App() {
     References: contextualReferences.length,
     Traceability: traceabilityMap.links.length + traceabilityMap.blockers.length,
   };
-  const queueTasks = (projectWorkQueue?.tasks ?? []).slice(0, 3);
+  const queueTasks = projectWorkQueue?.tasks ?? [];
 
   const StageIcon = activeStageConfig.icon;
   const DocumentIcon = currentDocument.icon;
   const ThemeIcon = theme === "dark" ? Sun : Moon;
+
+  if (changeWorkspaceEnabled && workspaceMode === "pilot" && backendReady && currentProject?.id === backendProjectId) {
+    const tasks = projectWorkQueue?.projectId === backendProjectId ? queueTasks : [];
+    const actionId = changeRoute.id.startsWith("action:") ? changeRoute.id.slice(7) : "";
+    const action = actionId ? [...pendingActions, ...actionHistory].find(candidate =>
+      candidate.id === actionId && candidate.projectId === backendProjectId &&
+      (candidate.status !== "pending" || tasks.some(task => task.id === changeRoute.id && task.kind === "proposal"))) : undefined;
+    const item = tasks.find(task => task.id === changeRoute.id) ?? (action ? {
+      id: changeRoute.id, title: action.title, detail: action.rationale, kind: "proposal", severity: "info",
+    } : undefined);
+    let proposal: ChangeProposal | undefined;
+    if (action) {
+      const doc = Object.values(documentsByStageState).flat().find(document => document.id === action.payload.documentId);
+      const section = doc?.sections.find(candidate => candidate.id === action.payload.sectionId);
+      const isText = !action.payload.visualDrafts?.length && !action.payload.harnessSource &&
+        (action.type === "replace_section_body" || action.type === "append_section_paragraph");
+      const revision = section?.revision;
+      const isStale = action.status === "pending" && action.payload.expectedRevision !== undefined &&
+        action.payload.expectedRevision !== revision;
+      const before = action.status === "applied" ? action.payload.revert?.previousBody :
+        action.status === "pending" ? section?.body : undefined;
+      const after = !isText || !before ? undefined : action.type === "replace_section_body"
+        ? action.payload.body : [...before, action.payload.paragraph ?? ""].filter(Boolean);
+      const pendingText = Boolean(isText && before && after && revision !== undefined && action.status === "pending");
+      proposal = {
+        status: formatActionStatus(action), artifact: doc && section ? doc.type + " / " + section.title : undefined,
+        revision: action.status === "pending" ? revision : undefined,
+        before: after ? before : undefined, after, preview: formatProposedActionPreview(action),
+        sources: Array.from(new Set([...(action.payload.citations ?? []), ...(action.payload.sourceReferences ?? []).map(reference => reference.title)])),
+        busy: busyActionIds.has(action.id),
+        canApply: pendingText && !isStale && action.payload.documentReady !== false && !isPolicyBlocked(action) &&
+          Boolean(doc && hasDocumentCapability(currentRole, item && "stageKey" in item ? item.stageKey : doc.stageKey ?? activeStage, doc.id, "author")),
+        canReject: pendingText && canApplyAction(action),
+        limitation: isStale ? "The saved section changed after this proposal was prepared. Request an updated proposal before applying." : undefined,
+        apply: () => void applyProposedAction(action, revision),
+        reject: () => void rejectProposedAction(action),
+      };
+    }
+    return <div data-theme={theme}><ChangeWorkspace
+      key={backendProjectId} project={currentProject.name} role={currentRole} tasks={tasks} item={item}
+      missing={Boolean(changeRoute.id && !item && projectWorkQueue?.projectId === backendProjectId)}
+      diff={changeRoute.diff} proposal={proposal} message={governanceMessage}
+      onSelect={task => { setGovernanceMessage(""); setChangeRoute({ id: task.id, diff: false }); }}
+      onBack={() => { setGovernanceMessage(""); setChangeRoute({ id: "", diff: false }); }}
+      onDiff={diff => setChangeRoute(current => ({ ...current, diff }))}
+      onArtifact={() => {
+        const task = tasks.find(candidate => candidate.id === changeRoute.id);
+        if (task) openWorkQueueTask(task);
+        else if (action) openActionTarget(action, { focusRail: true });
+        else setWorkspaceMode("home");
+      }}
+      onExit={() => setWorkspaceMode("home")}
+    /></div>;
+  }
 
   return (
     <main className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={theme}>
@@ -5061,7 +5212,15 @@ function App() {
           className={`studio-home-button ${workspaceMode === "home" ? "active" : ""}`}
           type="button"
           aria-current={workspaceMode === "home" ? "page" : undefined}
-          onClick={() => setWorkspaceMode("home")}
+          onClick={() => {
+            if (changeWorkspaceEnabled) {
+              setGovernanceMessage("");
+              setChangeRoute({ id: "", diff: false });
+              setWorkspaceMode("pilot");
+            } else {
+              setActiveStage(defaultStageForRole(currentRole)); setWorkspaceMode("home");
+            }
+          }}
         >
           <LayoutDashboard size={20} aria-hidden="true" />
           My work
@@ -5104,7 +5263,7 @@ function App() {
           </summary>
           {queueTasks.length ? (
             <div className="sidebar-task-list">
-              {queueTasks.map((task) => (
+              {queueTasks.slice(0, 3).map((task) => (
                 <button key={task.id} type="button" onClick={() => openWorkQueueTask(task)}>
                   <span className={`task-severity ${task.severity}`} aria-hidden="true" />
                   <span>
@@ -5130,6 +5289,7 @@ function App() {
         </details>
 
         <nav className="sidebar-utility-nav" aria-label="Workspace utilities">
+          {harnessEnabled && <button type="button" title="Project chat" aria-current={workspaceMode === "project-chat" ? "page" : undefined} onClick={() => setWorkspaceMode("project-chat")}><MessageSquareText size={17} aria-hidden="true"/><span>Project chat</span></button>}
           <button type="button" title="Conversation" aria-current={workspaceMode === "assistant" ? "page" : undefined} onClick={() => setWorkspaceMode("assistant")}>
             <MessageSquareText size={17} aria-hidden="true" />
             <span>Conversation</span>
@@ -5226,11 +5386,14 @@ function App() {
               setWorkspaceMode(nextMode);
             }}
           >
+            {harnessEnabled && <option value="project-chat">Project chat</option>}
+            {changeWorkspaceEnabled && <option value="pilot">My Work (pilot)</option>}
             <option value="assistant">Assistant</option>
             <option value="document">Document</option>
             <option value="actions">Actions</option>
             <option value="ado">ADO</option>
             <option value="references">References</option>
+            <option value="traceability">Traceability</option>
             {activeStage === "standards" ? <option value="skills">Agent skills</option> : null}
             <option value="monitors">Monitors</option>
             <option value="settings">Settings</option>
@@ -5299,6 +5462,7 @@ function App() {
             <select
               aria-label="Current role"
               value={currentRole}
+              disabled={!backendReady}
               onChange={(event) => updateCurrentRole(event.target.value)}
             >
               {WORKBENCH_ROLES.map((role) => <option key={role}>{role}</option>)}
@@ -5331,7 +5495,7 @@ function App() {
         <div className="work-context-primary">
           <span className="mini-label">{activeStageConfig.eyebrow} · {activeStage === "standards" ? "Global Standards · applies to all projects" : currentProject?.name ?? "Workbench project"}</span>
           <h1><StageIcon size={26} aria-hidden="true" />{activeStageConfig.title}</h1>
-          <span>{currentDocument.type} <span aria-hidden="true"> / </span> {selectedSection.title}</span>
+          <span>{currentDocument.type} <span aria-hidden="true"> / </span> {activeStage === "quality" && !qaDocumentMode ? `${qaContext.tab}${qaContext.title ? ` / ${qaContext.title}` : ""}` : selectedSection.title}</span>
         </div>
         <div className="work-context-actions">
           <ProcessPill process={activeProcess} />
@@ -5499,8 +5663,11 @@ function App() {
       </section>
       )}
 
+      {!backendReady && <section className="workbench-load-status" role="status"><strong>{workbenchLoadError ? "Project could not load" : "Loading project..."}</strong>{workbenchLoadError && <><p>{workbenchLoadError}</p><button type="button" onClick={() => setLoadAttempt(value => value + 1)}>Retry connection</button></>}</section>}
       <div
-        className={`workbench-grid ${workspaceMode === "assistant" ? "assistant-layout" : ""} ${workspaceMode !== "assistant" ? "with-persistent-chat" : ""}`}
+        className={`workbench-grid ${workspaceMode === "assistant" || workspaceMode === "project-chat" ? "assistant-layout" : "with-persistent-chat"} ${workspaceMode === "project-chat" ? "project-chat-layout" : ""}`}
+        hidden={!backendReady}
+        aria-busy={!backendReady}
         style={
           {
             "--agent-panel-width": `${leftPanelWidth}px`,
@@ -5517,6 +5684,10 @@ function App() {
               </div>
               <span>{queueTasks.length} priority item{queueTasks.length === 1 ? "" : "s"}</span>
             </div>
+            {harnessEnabled && <HarnessWorkbench key={backendProjectId} projectId={backendProjectId} role={currentRole} launch={harnessLaunch} selectedRunId={harnessRunId} onOpenConversation={runId => {setHarnessRunId(runId);setWorkspaceMode("assistant");}} onChanged={() => { void refreshWorkbenchMetadata(); }} onOpenArtifact={documentId => {
+              const stage = documentId.endsWith("hla-pack") ? "hla" : documentId.endsWith("qa-assurance") ? "quality" : "business";
+              navigateToDocument(stage, documentId); if (stage === "quality") setQaDocumentMode(true);
+            }} />}
             <p className="role-home-intro">
               {activeStage === "standards"
                 ? "Global standards apply to every project. Keep the baseline controlled before downstream work begins."
@@ -5559,7 +5730,7 @@ function App() {
               <section className="role-home-card">
                 <span className="mini-label">Workflow</span>
                 <h3>{activeStageConfig.gate}</h3>
-                <p>{activeStageReadinessBlockers[0]?.message ?? "No current gate blocker for this role."}</p>
+                <p>{projectReadiness?.stages[activeStage]?.blockers[0]?.message ?? "No current gate blocker for this role."}</p>
                 <button type="button" onClick={() => { setActiveRailTab("Gate"); setRightRailCollapsed(false); setWorkspaceMode("document"); }}>
                   Review gate
                 </button>
@@ -5568,7 +5739,7 @@ function App() {
             {queueTasks.length > 1 && (
               <section className="role-home-list" aria-label="Other role work">
                 <span className="mini-label">Then</span>
-                {queueTasks.slice(1, 4).map((task) => (
+                {queueTasks.slice(1).map((task) => (
                   <button key={task.id} type="button" onClick={() => openWorkQueueTask(task)}>
                     <span className={`task-severity ${task.severity}`} aria-hidden="true" />
                     <strong>{task.title}</strong>
@@ -5580,7 +5751,22 @@ function App() {
           </section>
         )}
 
-        {workspaceMode === "assistant" && (
+        {workspaceMode === "project-chat" && harnessEnabled && <ProjectChat key={`${backendProjectId}:${currentRole}`} projectId={backendProjectId} role={currentRole} onReview={setProjectReviewRunId} onOpenArtifact={documentId => {
+          const stage = documentId === "standards" ? "standards" : documentId.endsWith("hla-pack") ? "hla" : documentId.endsWith("qa-assurance") ? "quality" : "business";
+          const doc = (documentsByStageState[stage] ?? []).find(item => documentId === "standards" || item.id === documentId);
+          if (doc) { setActiveStage(stage); setActiveDocumentId(doc.id); setSelectedSectionId(doc.sections[0]?.id ?? ""); }
+          setProjectReviewRunId(""); setActiveRailTab("Gate"); setRightRailCollapsed(false);
+          if (stage === "quality") setQaDocumentMode(false);
+        }} />}
+        {workspaceMode === "project-chat" && harnessEnabled && projectReviewRunId && <section className="document-workspace project-chat-review" aria-label="Project task review"><div className="harness-actions"><button type="button" onClick={() => setProjectReviewRunId("")}>Return to artifact and approvals</button></div><HarnessWorkbench key={`${backendProjectId}:${projectReviewRunId}`} projectId={backendProjectId} role={currentRole} selectedRunId={projectReviewRunId} reviewOnly onOpenConversation={setProjectReviewRunId} onChanged={() => {void reloadWorkbenchSnapshot();}} onOpenArtifact={documentId => {
+          const stage = documentId.endsWith("hla-pack") ? "hla" : documentId.endsWith("qa-assurance") ? "quality" : "business";
+          const doc = (documentsByStageState[stage] ?? []).find(item => item.id === documentId);
+          if (doc) {setActiveStage(stage);setActiveDocumentId(doc.id);setSelectedSectionId(doc.sections[0]?.id ?? "");}
+          setProjectReviewRunId("");setActiveRailTab("Gate");setRightRailCollapsed(false);if(stage === "quality")setQaDocumentMode(true);
+        }}/></section>}
+        {workspaceMode === "assistant" && harnessEnabled && harnessRunId && <HarnessConversation key={`${backendProjectId}:${harnessRunId}`} projectId={backendProjectId} role={currentRole} runId={harnessRunId} onSelect={setHarnessRunId} onReview={() => setWorkspaceMode("home")} onClose={() => setHarnessRunId("")} />}
+
+        {workspaceMode === "assistant" && !(harnessEnabled && harnessRunId) && (
         <aside
           className={`agent-panel stage-assistant-card ${activeClarification ? "has-clarification" : ""}`}
           aria-label="Stage assistant workspace"
@@ -5594,12 +5780,14 @@ function App() {
               </h2>
             </div>
             <div className="assistant-heading-meta">
+              {harnessEnabled && <button type="button" onClick={() => setHarnessRunId("select")}>Task conversations</button>}
               {activeMethodLabels.length ? (
                 <span className="assistant-method-summary" title={contextualAgentSkills.map((skill) => skill.title).join(" · ")}>
                   {activeMethodLabels.join(" + ")}
                 </span>
               ) : null}
               <span className="role-badge">{activeStageConfig.owner}</span>
+              <button type="button" title="Close chat" aria-label="Close chat" onClick={() => setWorkspaceMode("document")}><X size={16} /></button>
             </div>
           </div>
 
@@ -5920,8 +6108,8 @@ function App() {
         </aside>
         )}
 
-        {workspaceMode === "document" && (
-        <section className="document-workspace" aria-label="Document review workspace">
+        {(workspaceMode === "document" || workspaceMode === "assistant" || (workspaceMode === "project-chat" && harnessEnabled && !projectReviewRunId)) && (
+        <section ref={documentWorkspaceRef} className="document-workspace" aria-label="Document review workspace" tabIndex={0}>
           <div className="document-topline">
             <div className="document-title">
               <DocumentIcon size={22} aria-hidden="true" />
@@ -5932,6 +6120,24 @@ function App() {
             </div>
 
             <div className="document-actions" aria-label="Document actions">
+              {harnessEnabled && activeStage !== "standards" && <button type="button" onClick={() => { setHarnessLaunch({ workflowId: workflowForDocument(currentDocument.id), objective: `Prepare ${currentDocument.title} using approved evidence` }); setWorkspaceMode("home"); }}>Start harness task</button>}
+              <TemplateControl key={`template:${currentDocument.id}:${selectedSection.id}`} documentId={currentDocument.id} sectionId={selectedSection.id} role={currentRole} canAuthor={canAuthorCurrentStage && !isStreaming} onOpenLibrary={() => {
+                navigateToDocument("standards", "standards-os");
+                setSelectedSectionId("templates");
+              }} onDraft={async sectionIds => {
+                if (harnessEnabled) { setHarnessLaunch({ workflowId: workflowForDocument(currentDocument.id), objective: `Prepare ${currentDocument.title} using its approved template and source evidence` }); setWorkspaceMode("home"); return; }
+                if (activeStage === "quality") setQaDocumentMode(true);
+                if (logicalArtifactId(currentDocument.id) === "api-contracts") setApiDocumentMode(true);
+                for (const sectionId of sectionIds) {
+                  await sendPromptToBackend("Draft the selected section using the pinned template, supplied inputs and verified source evidence. Ask for missing facts rather than inventing them.", [], { documentId: currentDocument.id, sectionId, stageKey: activeStage }, { interviewMode: false, templateDraftRequested: true });
+                }
+              }} />
+              {activeStage === "quality" && <button type="button" onClick={() => setQaDocumentMode((current) => !current)}>{qaDocumentMode ? "Test workbench" : "Strategy & documents"}</button>}
+              {logicalArtifactId(currentDocument.id) === "api-contracts" && <button type="button" onClick={() => setApiDocumentMode(current => !current)}>{apiDocumentMode ? "Contract tests" : "Contract specification"}</button>}
+              {activeStage === "business" && ["BRS", "FRS"].includes(currentDocument.type) && <button type="button" onClick={() => {
+                const section = currentDocument.sections.find(item => item.title === (currentDocument.type === "BRS" ? "Business Requirements" : "Functional Requirements"));
+                if (section) setSelectedSectionId(section.id);
+              }}>Requirements & criteria</button>}
               {stageDocuments.map((document) => {
                 const Icon = document.icon;
                 return (
@@ -5950,67 +6156,22 @@ function App() {
             </div>
           </div>
 
-          <div className="document-meta">
+          <details className="document-meta">
+            <summary>Document details{artifactReadinessBlockers.length > 0 ? ` · ${artifactReadinessBlockers.length} review checks` : ""}</summary>
             <p>{currentDocument.summary}</p>
             <div>
               <span>Owner: {currentDocument.owner}</span>
               <span>Approver: {currentDocument.approver}</span>
               <span>Gate: {currentDocument.gate}</span>
             </div>
-          </div>
+            {artifactReadinessBlockers.length > 0 && <section className="document-review-checks" aria-label="Document readiness checks"><strong>Review checks</strong><ul>{artifactReadinessBlockers.map(blocker => <li key={`${blocker.kind}-${blocker.message}`}>{blocker.message}{blocker.sectionId && currentDocument.sections.some(section => section.id === blocker.sectionId) && <button type="button" onClick={() => setSelectedSectionId(blocker.sectionId!)}>Open section</button>}</li>)}</ul></section>}
+            {currentDocument.type === "BRS" && criticalBrsGaps.length > 0 && <section className="document-review-checks" aria-label="BRS completeness"><strong>Business inputs to complete</strong><ul>{criticalBrsGaps.map(gap => <li key={`${gap.sectionId}-${gap.hint}`}>{gap.sectionTitle}: {gap.hint}<button type="button" onClick={() => setSelectedSectionId(gap.sectionId)}>Open section</button></li>)}</ul></section>}
+            {uncoveredBrIds.length > 0 && <p>Business requirements without FRS coverage: {uncoveredBrIds.join(", ")}. Link functional requirements or agree a scope change with the business owner.</p>}
+          </details>
 
-          {activeStageReadinessBlockers.length > 0 && (
-            <div className="alignment-banners" aria-label="Stage readiness blockers">
-              <div className="alignment-banner warn">
-                <strong>
-                  Stage readiness — {activeStageReadinessBlockers.length} item
-                  {activeStageReadinessBlockers.length === 1 ? " needs" : "s need"} attention before this stage can
-                  progress
-                </strong>
-                <ul>
-                  {activeStageReadinessBlockers.slice(0, 4).map((blocker) => (
-                    <li key={`${blocker.kind}-${blocker.message}`}>{blocker.message}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {(criticalBrsGaps.length > 0 || uncoveredBrIds.length > 0) && (
-            <div className="alignment-banners" aria-label="BRS and FRS alignment">
-              {criticalBrsGaps.length > 0 && (
-                <div className="alignment-banner warn">
-                  <strong>
-                    BRS completeness — {criticalBrsGaps.length} critical gap{criticalBrsGaps.length === 1 ? "" : "s"} the
-                    BRS owner should resolve
-                  </strong>
-                  <ul>
-                    {criticalBrsGaps.slice(0, 4).map((gap) => (
-                      <li key={`${gap.sectionId}-${gap.hint}`}>
-                        {gap.sectionTitle}: {gap.hint}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {uncoveredBrIds.length > 0 && (
-                <div className="alignment-banner danger">
-                  <strong>
-                    {uncoveredBrIds.length} business requirement{uncoveredBrIds.length === 1 ? "" : "s"} not covered by
-                    the FRS: {uncoveredBrIds.join(", ")}
-                  </strong>
-                  <span>
-                    Cover each in the FRS with a functional requirement that cites the BR-ID, or descope it with
-                    business — uncovered items are highlighted red in the BRS Business Requirements section.
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {logicalArtifactId(currentDocument.id) === "api-contracts" ? (
-            <ApiContractWorkbench projectId={backendProjectId} />
-          ) : logicalArtifactId(currentDocument.id) === "qa-assurance" ? (
+          {logicalArtifactId(currentDocument.id) === "api-contracts" && !apiDocumentMode ? (
+            <ApiContractWorkbench projectId={backendProjectId} canManage={canAuthorCurrentStage} roleLabel={currentRole} />
+          ) : logicalArtifactId(currentDocument.id) === "qa-assurance" && !qaDocumentMode ? (
             <QaWorkbench
               canManage={canAuthorCurrentStage}
               onMessage={setGovernanceMessage}
@@ -6019,10 +6180,14 @@ function App() {
               projectId={backendProjectId}
               projectReference={adoProjectReference}
               roleLabel={currentRole}
+              selectedCaseId={qaContext.caseId}
+              activeTab={qaContext.tab}
+              onSelectionChange={(selection) => setQaContext(selection)}
             />
           ) : (
             <div className={`document-grid ${rightRailCollapsed || focusMode ? "rail-collapsed" : ""}`}>
               <nav className="outline-panel" aria-label="Document outline">
+                <label className="compact-section-select"><span>Section</span><select aria-label="Selected document section" disabled={!backendReady} value={selectedSection.id} onChange={event => setSelectedSectionId(event.target.value)}>{currentDocument.sections.map(section => <option key={section.id} value={section.id}>{section.title} · {sectionStatuses[currentDocument.id]?.[section.id] ?? section.status}</option>)}</select></label>
                 <div className="section-title">
                   <BookOpen size={16} aria-hidden="true" />
                   Document Outline
@@ -6033,6 +6198,7 @@ function App() {
                     <button
                       key={section.id}
                       className={selectedSection.id === section.id ? "selected" : ""}
+                      disabled={!backendReady}
                       onClick={() => setSelectedSectionId(section.id)}
                       type="button"
                     >
@@ -6084,9 +6250,9 @@ function App() {
                               {typeof action.payload.confidence === "number" && (
                                 <span
                                   className={`confidence-chip ${confidenceTone(action.payload.confidence)}`}
-                                  title="Model-reported grounding confidence: how well this draft traces to consulted workbench sources"
+                                  title="Model-reported confidence, not independent verification of the draft"
                                 >
-                                  {Math.round(action.payload.confidence * 100)}% grounded
+                                  {Math.round(action.payload.confidence * 100)}% model confidence
                                 </span>
                               )}
                             </strong>
@@ -6248,6 +6414,7 @@ function App() {
                             </div>
                             <div>
                               <span className="mini-label">Source Evidence</span>
+                              {action.payload.templateSource && <span className="template-source-badge">{action.payload.templateSource.templateId} · v{action.payload.templateSource.version}</span>}
                               <div className="source-badge-list">
                                 {(action.payload.sourceReferences?.length
                                   ? action.payload.sourceReferences
@@ -6273,14 +6440,42 @@ function App() {
                   </div>
                 )}
 
+                {logicalArtifactId(currentDocument.id) === "standards-os" &&
+                  (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
+                    <TemplateLibrary key={selectedSection.id} role={currentRole} category={selectedSection.id as StandardsDocumentCategory} />
+                  )}
+
                 <div className="editable-section">
+                  {activeStage === "standards" && /quality rules/i.test(selectedSection.title) && <StandardsPolicyEditor canEdit={canAuthorCurrentStage} actorRole={currentRole} onSaved={reloadWorkbenchSnapshot} />}
+                  {isRequirementsSection && <RequirementsWorkbench key={`requirements:${backendProjectId}:${currentDocument.type}`} projectId={backendProjectId} business={currentDocument.type === "BRS"} actorRole={currentRole} canAuthor={canAuthorCurrentStage} canApprove={canApproveCurrentStage} onSaved={reloadWorkbenchSnapshot} selectedRecordId={selectedRequirementId} onSelectRecord={setSelectedRequirementId} />}
+                  {canAuthorCurrentStage && <SectionVisualToolbar
+                    key={`visuals:${currentDocument.id}:${selectedSection.id}`}
+                    projectId={activeStage === "standards" ? "global-standards" : backendProjectId}
+                    documentId={currentDocument.id} sectionId={selectedSection.id} actorRole={currentRole}
+                    paragraphCount={selectedSectionBody.length} visuals={selectedSectionVisuals}
+                    onSaved={reloadWorkbenchSnapshot}
+                  />}
                   <SectionVisualList
                     visuals={selectedSectionVisuals}
                     placement="before-section"
                     renderingVisualIds={renderingVisualIds}
                     onRender={(visual) => void renderSectionVisualBlock(visual)}
                   />
-                  {selectedSectionBody.map((paragraph, index) => (
+                  <SectionTextContainer className={isRequirementsSection ? "requirements-projection" : "section-editor-wrapper"}>
+                  {isRequirementsSection && <summary>Document text</summary>}
+                  <SectionContentEditor
+                    key={`${currentDocument.id}:${selectedSection.id}`}
+                    documentId={currentDocument.id} sectionId={selectedSection.id} title={selectedSection.title}
+                    body={selectedSectionBody} revision={selectedSection.revision} actorRole={currentRole} canEdit={canAuthorCurrentStage}
+                    onSaveState={setSectionSaveState}
+                    onSaved={(section) => {
+                      setSectionBodies((current) => ({ ...current, [currentDocument.id]: { ...current[currentDocument.id], [section.id]: section.body } }));
+                      setSectionStatuses((current) => ({ ...current, [currentDocument.id]: { ...current[currentDocument.id], [section.id]: section.status as SectionStatus } }));
+                      if (section.sync) setSectionSyncStatuses((current) => ({ ...current, [currentDocument.id]: { ...current[currentDocument.id], [section.id]: section.sync as SectionSyncMetadata } }));
+                      setDocumentsByStageState((current) => ({ ...current, [activeStage]: current[activeStage].map((document) => document.id === currentDocument.id ? { ...document, sections: document.sections.map((item) => item.id === section.id ? { ...item, ...section, status: section.status as SectionStatus, sync: section.sync as SectionSyncMetadata } : item) } : document) }));
+                      void refreshWorkbenchMetadata();
+                    }}
+                    renderParagraph={(paragraph, index) => (
                     <div
                       key={`${selectedSection.id}-${index}`}
                       className={paragraphIsUncoveredBr(paragraph) ? "br-uncovered" : undefined}
@@ -6288,19 +6483,7 @@ function App() {
                       {paragraphIsUncoveredBr(paragraph) && (
                         <span className="br-uncovered-chip">Not covered by FRS — descope candidate</span>
                       )}
-                      <p
-                        contentEditable={canAuthorCurrentStage}
-                        suppressContentEditableWarning
-                        onBlur={(event) => {
-                          if (canAuthorCurrentStage) {
-                            updateSectionParagraph(
-                              selectedSection.id,
-                              index,
-                              event.currentTarget.textContent ?? "",
-                            );
-                          }
-                        }}
-                      >
+                      <p>
                         {paragraph}
                       </p>
                       <SectionVisualList
@@ -6311,7 +6494,8 @@ function App() {
                         onRender={(visual) => void renderSectionVisualBlock(visual)}
                       />
                     </div>
-                  ))}
+                  )} />
+                  </SectionTextContainer>
                   <SectionVisualList
                     visuals={selectedSectionVisuals}
                     placement="after-section"
@@ -6321,9 +6505,9 @@ function App() {
                 </div>
 
                 {logicalArtifactId(currentDocument.id) === "standards-os" &&
-                  canAuthorCurrentStage &&
                   (selectedSection.id === "templates" || selectedSection.id === "patterns") && (
                     <StandardsDocumentManager
+                      canManage={canAuthorCurrentStage}
                       category={selectedSection.id as StandardsDocumentCategory}
                       documents={standardsDocuments.filter((document) => document.category === selectedSection.id)}
                       message={standardsDocumentMessage}
@@ -6383,16 +6567,17 @@ function App() {
                     <PenLine size={16} aria-hidden="true" />
                     Draft
                   </button>}
-                  {canReviewCurrentStage && <button type="button" onClick={() => updateSelectedStatus("Reviewed")}>
+                  {canReviewCurrentStage && <button type="button" disabled={sectionSaveState !== "saved"} onClick={() => void updateSelectedStatus("Reviewed")}>
                     <ClipboardCheck size={16} aria-hidden="true" />
-                    Reviewed
+                    Request review
                   </button>}
-                  {canApproveCurrentStage && <button type="button" onClick={() => updateSelectedStatus("Approved")}>
+                  {canApproveCurrentStage && <button type="button" disabled={sectionSaveState !== "saved"} onClick={() => void updateSelectedStatus("Approved")}>
                     <BadgeCheck size={16} aria-hidden="true" />
-                    Approved
+                    Approve revision
                   </button>}
+                  {canApproveCurrentStage && <button type="button" disabled={sectionSaveState !== "saved"} onClick={() => setChangeRequest({ documentId: currentDocument.id, sectionId: selectedSection.id, revision: selectedSection.revision, title: selectedSection.title })}><MessageSquareText size={16} />Request changes</button>}
                   {currentStatus === "Approved" && canPublishCurrentStage && (
-                    <button type="button" onClick={() => void postSelectedSectionToAdo()}>
+                    <button type="button" disabled={sectionSaveState !== "saved"} onClick={() => void postSelectedSectionToAdo()}>
                       <GitBranch size={16} aria-hidden="true" />
                       Post section to ADO
                     </button>
@@ -6408,6 +6593,12 @@ function App() {
                   )}
                 </div>
 
+                {changeRequest && <RecordDialog title={`Request changes: ${changeRequest.title}`} submitLabel="Request changes" initial={{ comment: "" }} fields={[{ name: "comment", label: "Required changes and rationale", kind: "textarea", required: true }]} onClose={() => setChangeRequest(undefined)} onSave={async values => {
+                  const response = await fetch(`/api/documents/${changeRequest.documentId}/sections/${changeRequest.sectionId}/approvals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actorRole: currentRole, decision: "changes requested", comment: values.comment, expectedRevision: changeRequest.revision }) });
+                  const result = await readJsonResponse(response);
+                  if (!response.ok) throw new Error(result.error ?? result.validation?.reasons?.join(" ") ?? "The review could not be recorded.");
+                  await reloadWorkbenchSnapshot(); setGovernanceMessage("Changes requested. The section is now a draft; previous approval remains in its history.");
+                }} />}
                 {selectedSectionVersions.length > 0 && (
                   <details className="section-history">
                     <summary>Section history</summary>
@@ -6426,16 +6617,27 @@ function App() {
                 )}
 
                 {activeStage === "hla" && (
-                  <ArchitectureStateMatrix
+                  <ArchitectureViews
+                    projectId={backendProjectId}
+                    canEdit={canAuthorCurrentStage}
+                    actorRole={currentRole}
                     selectedView={selectedArchitectureView}
-                    onSelectView={setSelectedArchitectureView}
+                    onSelectView={(view) => {
+                      setSelectedArchitectureView(view);
+                      const title = view === "Application" || view === "Integration" ? "Application and Integration Architecture"
+                        : view === "Technology" || view === "Deployment" ? "Technology and Deployment Architecture"
+                        : view === "Security" ? "Security and Technology Notes" : `${view} Architecture`;
+                      const section = currentDocument.sections.find(item => item.title === title);
+                      if (section) setSelectedSectionId(section.id);
+                    }}
+                    onSaved={reloadWorkbenchSnapshot}
                   />
                 )}
               </article>
 
               {!rightRailCollapsed && !focusMode && (
               <aside className="governance-rail" aria-label="Governance and traceability">
-                <div className="rail-tabs" role="tablist" aria-label="Governance rail tabs">
+                <div className="rail-tabs" role="tablist" aria-label="Governance rail tabs" onKeyDown={navigateTabs}>
                   {railTabs.map((tab) => (
                     <button
                       key={tab}
@@ -6444,6 +6646,7 @@ function App() {
                       onClick={() => setActiveRailTab(tab)}
                       role="tab"
                       aria-selected={activeRailTab === tab}
+                      tabIndex={activeRailTab === tab ? 0 : -1}
                     >
                       <span>{tab}</span>
                       {railCounts[tab] > 0 && <em>{railCounts[tab]}</em>}
@@ -6493,40 +6696,7 @@ function App() {
                 )}
 
                 {activeRailTab === "Traceability" && (
-                  <>
-                    <div className="rail-block">
-                      <div className="section-title">
-                        <GitBranch size={16} aria-hidden="true" />
-                        Traceability Matrix
-                      </div>
-                      <div className="trace-list">
-                        {traceabilityMap.links.map((link) => (
-                          <span key={link.id} className={`trace-status ${link.status}`}>
-                            <strong>{link.fromLabel}</strong>
-                            {`${link.fromType} -> ${link.toType}: ${link.toLabel}`}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="trace-graph" aria-label="Traceability graph">
-                      {traceabilityMap.nodes.slice(0, 8).map((node) => (
-                        <span key={node.id}>{node.label}</span>
-                      ))}
-                    </div>
-                    {traceabilityMap.blockers.length > 0 && (
-                      <div className="rail-block">
-                        <div className="section-title">
-                          <AlertTriangle size={16} aria-hidden="true" />
-                          Blockers
-                        </div>
-                        <div className="comment-list">
-                          {traceabilityMap.blockers.map((blocker) => (
-                            <p key={blocker}>{blocker}</p>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
+                  <TraceabilityWorkbench compact map={traceabilityMap} onOpen={openTraceTarget} onExpand={() => setWorkspaceMode("traceability")} />
                 )}
 
                 {activeRailTab === "References" && (
@@ -6542,11 +6712,11 @@ function App() {
                           <strong>{reference.title}</strong>
                           <em>{reference.type} · {reference.accessLevel}</em>
                           <div>
-                            <a href={reference.url} target="_blank" rel="noreferrer">
+                            {/^(https?:\/\/|\/api\/)/.test(reference.url) ? <a href={reference.url} target="_blank" rel="noreferrer">
                               <ExternalLink size={13} aria-hidden="true" />
                               Open
-                            </a>
-                            <button type="button" onClick={() => void attachReferenceToSection(reference)}>
+                            </a> : <span>Not configured</span>}
+                            <button type="button" disabled={!/^(https?:\/\/|\/api\/)/.test(reference.url)} onClick={() => void attachReferenceToSection(reference)}>
                               Link to section
                             </button>
                           </div>
@@ -6701,7 +6871,7 @@ function App() {
                         {agentRuns.slice(0, 5).map((run) => (
                           <div className="agent-run-row" key={run.id}>
                             <strong>{run.skillId ?? run.agentRole ?? "Workbench agent"}</strong>
-                            <span>{run.runtime === "responses_beta_multi_agent" ? "Responses beta" : run.runtime ?? "Compatibility"}</span>
+                            <span>{run.runtime?.startsWith("harness:") ? run.runtime : `Legacy history · ${run.runtime === "responses_beta_multi_agent" ? "Responses beta" : run.runtime ?? "Compatibility"}`}</span>
                             <small>
                               {run.trace?.delegated ? `${run.trace.subagentPaths?.length ?? 0} delegates · ` : ""}
                               {run.trace?.okfSkillIds?.length ? `${run.trace.okfSkillIds.length} OKF skills · ` : ""}
@@ -6730,7 +6900,11 @@ function App() {
                       </div>
                       <div className="export-grid">
                         {exportTargets.map((target) => (
-                          <button key={target} type="button">
+                          <button key={target} type="button" disabled={sectionSaveState !== "saved" || target === "OpenSpec"} title={target === "OpenSpec" ? "OpenSpec package export is not available. Use the guided OpenSpec workflows to prepare a specification." : undefined} onClick={() => {
+                            if (target === "Azure DevOps") { setWorkspaceMode("ado"); setAdoPanelOpen(true); return; }
+                            const format = target === "Markdown" ? "markdown" : target === "Word (.doc)" ? "word" : "print";
+                            window.open(`/api/documents/${encodeURIComponent(currentDocument.id)}/export?format=${format}`, "_blank", "noopener,noreferrer");
+                          }}>
                             {target}
                           </button>
                         ))}
@@ -6750,7 +6924,7 @@ function App() {
             <AdoProjectPanel
               busyAction={adoBusyAction}
               importedDrafts={adoImportedDrafts}
-              isOpen
+              isOpen={adoPanelOpen}
               message={adoMessage}
               onApplyImportedDraft={applyImportedDraft}
               onCreateProject={createAdoProjectFromPreview}
@@ -6885,6 +7059,13 @@ function App() {
           </section>
         )}
 
+        {workspaceMode === "traceability" && (
+          <section className="workspace-surface" aria-label="Project traceability matrix">
+            <div className="workspace-surface-heading"><div><span className="mini-label">{currentProject?.name}</span><h2>Traceability</h2></div><button type="button" onClick={() => setWorkspaceMode("document")}>Back to document</button></div>
+            <TraceabilityWorkbench map={traceabilityMap} onOpen={openTraceTarget} />
+          </section>
+        )}
+
         {workspaceMode === "references" && (
           <section className="workspace-surface references-workspace" aria-label="Reference materials">
             <div className="workspace-surface-heading">
@@ -6902,11 +7083,11 @@ function App() {
                     <strong>{reference.title}</strong>
                     <em>{reference.type} · {reference.accessLevel}</em>
                     <div>
-                      <a href={reference.url} target="_blank" rel="noreferrer">
+                      {/^(https?:\/\/|\/api\/)/.test(reference.url) ? <a href={reference.url} target="_blank" rel="noreferrer">
                         <ExternalLink size={13} aria-hidden="true" />
                         Open
-                      </a>
-                      <button type="button" onClick={() => void attachReferenceToSection(reference)}>
+                      </a> : <span>Not configured</span>}
+                      <button type="button" disabled={!/^(https?:\/\/|\/api\/)/.test(reference.url)} onClick={() => void attachReferenceToSection(reference)}>
                         Link to section
                       </button>
                     </div>
@@ -7079,7 +7260,9 @@ function App() {
           </section>
         )}
 
-        {workspaceMode !== "assistant" && (
+        {workspaceMode !== "assistant" && workspaceMode !== "project-chat" && harnessEnabled && harnessRunId && <section className="persistent-chat-bar" aria-label="Pending task conversation"><strong>Task conversation</strong><button type="button" onClick={() => setWorkspaceMode("assistant")}>Open task conversation</button></section>}
+
+        {workspaceMode !== "assistant" && workspaceMode !== "project-chat" && !(harnessEnabled && harnessRunId) && (
           <section className="persistent-chat-bar" aria-label="Persistent stage assistant">
             <div className="persistent-chat-context">
               <MessageSquareText size={18} aria-hidden="true" />
@@ -7172,7 +7355,8 @@ function App() {
         )}
 
         {workspaceMode === "assistant" && !focusMode && (
-        <aside className="captured-rail" aria-label="Captured so far">
+        <details className="captured-rail" aria-label="Captured so far">
+          <summary>Captured inputs and progress</summary>
           <div className="captured-header">
             <div>
               <span className="mini-label">Captured so far</span>
@@ -7284,7 +7468,7 @@ function App() {
               <button type="button" onClick={() => setWorkspaceMode("ado")}>Open ADO</button>
             </div>
           </section>
-        </aside>
+        </details>
         )}
       </div>
 
@@ -7559,6 +7743,9 @@ function ProjectContextControl({
   projects: LocalProject[];
 }) {
   const projectName = currentProject?.name ?? "Workbench Project";
+  const [projectQuery, setProjectQuery] = useState("");
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const matchingProjects = projects.filter(project => `${project.name} ${project.ado_project_name ?? project.ado_project_reference ?? ""}`.toLowerCase().includes(projectQuery.toLowerCase()));
   const adoName = currentProject?.ado_project_name ?? currentProject?.ado_project_reference;
   const adoStatus = currentProject?.sync_status && currentProject.sync_status !== "local"
     ? currentProject.sync_status
@@ -7591,9 +7778,7 @@ function ProjectContextControl({
               <span className="mini-label">Local workbench project</span>
               <strong>{projectName}</strong>
             </div>
-            <button type="button" onClick={onRenameProject} disabled={busyAction === "rename"}>
-              Rename
-            </button>
+            <button type="button" aria-label="Close project switcher" title="Close project switcher" onClick={onToggleOpen}><X size={15} /></button>
           </div>
 
           {adoUrl && (
@@ -7603,8 +7788,9 @@ function ProjectContextControl({
             </a>
           )}
 
+          <label className="project-local-search"><span>Switch project</span><input type="search" aria-label="Search local projects" placeholder="Find a local or linked project" value={projectQuery} onChange={event => setProjectQuery(event.target.value)} /></label>
           <div className="project-list" role="listbox" aria-label="Local projects">
-            {projects.map((project) => {
+            {matchingProjects.map((project) => {
               const isActive = project.id === activeProjectId || project.id === currentProject?.id;
               return (
                 <div key={project.id} className="project-row-wrap">
@@ -7624,7 +7810,7 @@ function ProjectContextControl({
                     </span>
                     <small>{project.updated_at ? formatTimestamp(project.updated_at) : "New"}</small>
                   </button>
-                  {project.id !== "default-project" && (
+                  {maintenanceOpen && project.id !== "default-project" && (
                     <button
                       className="project-delete-button"
                       type="button"
@@ -7638,8 +7824,10 @@ function ProjectContextControl({
                 </div>
               );
             })}
+            {!matchingProjects.length && <p className="empty-copy">No matching projects.</p>}
           </div>
 
+          <details className="project-import-options"><summary>Import an ADO project</summary>
           <section className="ado-project-search" aria-label="ADO project search">
             <div className="ado-project-search-heading">
               <span className="mini-label">ADO project search</span>
@@ -7698,6 +7886,7 @@ function ProjectContextControl({
               </div>
             )}
           </section>
+          </details>
 
           <div className="project-create-row">
             <input
@@ -7718,6 +7907,8 @@ function ProjectContextControl({
             </button>
           </div>
 
+          <details className="project-maintenance-options" open={maintenanceOpen} onToggle={event => setMaintenanceOpen(event.currentTarget.open)}><summary>Project maintenance</summary>
+          <button type="button" onClick={onRenameProject} disabled={busyAction === "rename"}>Rename current project</button>
           <section className="project-maintenance" aria-label="Project maintenance">
             <div>
               <span className="mini-label">Reset delivery content</span>
@@ -7729,6 +7920,7 @@ function ProjectContextControl({
               {busyAction === "clear-stages" ? "Clearing" : "Clear"}
             </button>
           </section>
+          </details>
 
           {message && <p className="project-message">{message}</p>}
         </div>
@@ -7738,6 +7930,7 @@ function ProjectContextControl({
 }
 
 function StandardsDocumentManager({
+  canManage = true,
   category,
   documents,
   message,
@@ -7746,6 +7939,7 @@ function StandardsDocumentManager({
   onUpdate,
   onUpload,
 }: {
+  canManage?: boolean;
   category: StandardsDocumentCategory;
   documents: StandardsDocument[];
   message: string;
@@ -7799,7 +7993,7 @@ function StandardsDocumentManager({
           <span className="mini-label">Controlled standards files</span>
           <strong>{label}</strong>
         </div>
-        <label className="standards-upload-button" htmlFor={inputId}>
+        <label className="standards-upload-button" htmlFor={inputId} hidden={!canManage}>
           <Paperclip size={15} aria-hidden="true" />
           Upload PDF, Word, or PowerPoint
         </label>
@@ -7807,12 +8001,13 @@ function StandardsDocumentManager({
           accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
           className="file-input"
           id={inputId}
+          disabled={!canManage}
           onChange={handleUpload}
           type="file"
         />
       </div>
 
-      <div className="standards-upload-fields">
+      <div className="standards-upload-fields" hidden={!canManage}>
         <label>
           Title for next upload
           <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Use file name by default" />
@@ -7851,17 +8046,18 @@ function StandardsDocumentManager({
                   <ExternalLink size={14} aria-hidden="true" />
                   View
                 </a>
-                <button type="button" onClick={() => handleUpdate(document)}>
+                <button type="button" hidden={!canManage} onClick={() => handleUpdate(document)}>
                   <PenLine size={14} aria-hidden="true" />
                   Update
                 </button>
-                <label>
+                <label hidden={!canManage}>
                   <RefreshCcw size={14} aria-hidden="true" />
                   Replace
                   <input
                     accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
                     className="file-input"
                     type="file"
+                    disabled={!canManage}
                     onChange={(event) => {
                       const file = event.currentTarget.files?.[0];
                       event.currentTarget.value = "";
@@ -7871,7 +8067,7 @@ function StandardsDocumentManager({
                     }}
                   />
                 </label>
-                <button type="button" onClick={() => onDelete(document.id)}>
+                <button type="button" hidden={!canManage} onClick={() => onDelete(document.id)}>
                   <X size={14} aria-hidden="true" />
                   Delete
                 </button>
@@ -8240,8 +8436,8 @@ function QuestionSuggestionChips({
   }
 
   return (
-    <div className="question-suggestion-block" aria-label="Prompt suggestions for this answer">
-      <span>Prompt suggestions</span>
+    <details className="question-suggestion-block" aria-label="Prompt suggestions for this answer">
+      <summary>Suggested answers</summary>
       <div>
         {suggestions.map((suggestion) => (
           <button key={suggestion} type="button" onClick={() => onSelect(suggestion)}>
@@ -8249,7 +8445,7 @@ function QuestionSuggestionChips({
           </button>
         ))}
       </div>
-    </div>
+    </details>
   );
 }
 

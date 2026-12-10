@@ -64,7 +64,7 @@ export function shouldDelegateToSubagents(prompt: string, context: ChatContext) 
 }
 
 export function getResponsesBetaModel() {
-  return process.env.OPENAI_BETA_RESPONSES_MODEL || "gpt-5.6-luna";
+  return process.env.OPENAI_BETA_RESPONSES_MODEL || "gpt-6.1-sol";
 }
 
 export async function runResponsesBetaAgent(

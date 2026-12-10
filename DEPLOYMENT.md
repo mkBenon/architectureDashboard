@@ -44,8 +44,8 @@ Plain vars: add a `"vars"` block to `wrangler.jsonc`, e.g.
 
 ```jsonc
 "vars": {
-  "OPENAI_MODEL": "gpt-5.6-luna",
-  "OPENAI_BETA_RESPONSES_MODEL": "gpt-5.6-luna",
+  "OPENAI_MODEL": "gpt-6.1-sol",
+  "OPENAI_BETA_RESPONSES_MODEL": "gpt-6.1-sol",
   "AUTH_REQUIRED": "false",
   "ADO_ORG_URL": "https://dev.azure.com/your-org"
 }
